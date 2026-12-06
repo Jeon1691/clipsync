@@ -4,6 +4,10 @@
 [![Release](https://img.shields.io/github/v/release/Jeon1691/clipsync?label=release&color=2ea44f)](https://github.com/Jeon1691/clipsync/releases/latest)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Jeon1691/clipsync/badge)](https://scorecard.dev/viewer/?uri=github.com/Jeon1691/clipsync)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16709/badge)](https://www.bestpractices.dev/projects/16709)
+[![Security audit](https://github.com/Jeon1691/clipsync/actions/workflows/security.yml/badge.svg?branch=master)](https://github.com/Jeon1691/clipsync/actions/workflows/security.yml)
+[![Reproducible build](https://github.com/Jeon1691/clipsync/actions/workflows/reproducible.yml/badge.svg?branch=master)](https://github.com/Jeon1691/clipsync/actions/workflows/reproducible.yml)
+[![License: MIT](https://img.shields.io/github/license/Jeon1691/clipsync)](LICENSE)
+[![MSRV](https://img.shields.io/badge/MSRV-1.95-orange?logo=rust)](Cargo.toml)
 
 End-to-end encrypted clipboard sync for **macOS**, **Linux**, and **Windows**.
 Pair two devices with a one-time 6-digit code. After pairing, a background
