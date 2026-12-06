@@ -97,7 +97,9 @@ the minimum Rust version, stability and platform contracts, relay end-to-end
 tests, image/file format transfers, desktop builds, CLI smoke tests, and script
 parsing. The [security workflow](.github/workflows/security.yml) audits both
 lockfiles and fuzzes the protocol. CodeQL analysis is configured through
-GitHub's code-scanning setup.
+GitHub's code-scanning setup. SonarQube Cloud Automatic Analysis reads its scope
+from [.sonarcloud.properties](.sonarcloud.properties), which marks test sources
+and excludes the [vendored dependency patches](vendor/README.md).
 
 ## Requirements for accepted changes
 
