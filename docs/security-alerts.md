@@ -106,9 +106,17 @@ required `audit` job on all three lockfiles before v0.3.0:
 | Advisory | Package | Resolution |
 | --- | --- | --- |
 | [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620) | curve25519-dalek 4.1.3 and 5.0.0 | Updated to 5.1.0, the only patched line. snow 0.10.3 and x25519-dalek 3 use it. spake2 0.4.0 requires 4.x and has no stable successor, so a ClipSync source patch ports it to 5.1 with no algorithm change (see [vendor/README.md](../vendor/README.md) and [dependency migration](dependency-migration.md#spake2-on-curve25519-dalek-51-december-2026)). |
-| [RUSTSEC-2026-0626](https://rustsec.org/advisories/RUSTSEC-2026-0626) | snow 0.10.0 | Updated to snow 0.10.3. A failed handshake read now also restores the remote keys. The fixed-key Noise KK vector from 0.10.0 passes unchanged. |
+| [RUSTSEC-2026-0626](https://rustsec.org/advisories/RUSTSEC-2026-0626) | snow 0.10.0 | Updated to snow 0.10.3. A failed handshake message now also rolls back the cipher key, nonce and remote keys. The fixed-key Noise KK vector from 0.10.0 passes unchanged. |
 | [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592) | url 2.5.8 | Updated to url 2.5.9 in the workspace and frozen upstream test lockfiles. |
 | Yanked release | pin-project-lite 0.2.17 | Updated to 0.2.19 in all three lockfiles. |
+
+Released binaries were most likely not exposed to RUSTSEC-2026-0620. It affects
+only the AVX-512 backend. curve25519-dalek 4.1.3 (spake2, snow) selects that
+backend only when compiled with nightly Rust, and releases are built with the
+stable toolchain pinned in `rust-toolchain.toml`. x25519-dalek uses x-only
+multiplication, which the advisory states is unaffected. A source build with
+nightly Rust on an AVX-512 IFMA CPU could have used the affected backend for
+SPAKE2, whose finish step multiplies a peer-chosen point.
 
 SPAKE2 pairing and Noise KK must stay byte-compatible with released clients.
 Before switching, `clipsync-crypto` recorded a seeded SPAKE2 vector and a

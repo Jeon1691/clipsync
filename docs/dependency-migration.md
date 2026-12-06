@@ -48,10 +48,11 @@ The ninth source patch therefore ports spake2 0.4.0 itself. Only the curve
 dependency, the declared Rust minimum (1.85, curve25519-dalek 5.1's) and the
 scalar draw change. curve25519-dalek 5's `Scalar::random` takes rand_core 0.10
 RNGs, so the port fills 64 RNG bytes and reduces them modulo the group order,
-which is exactly what curve25519-dalek 4.1.3's `Scalar::random` does. The group, the M/N/S constants, password hashing,
-transcript hashing, key derivation, message encoding and point decompression
-are unchanged. curve25519-dalek 5.1's `decompress` still accepts the same
-non-canonical encodings as 4.1.3.
+which is exactly what curve25519-dalek 4.1.3's `Scalar::random` does. The
+group, the M/N/S constants, password hashing, transcript hashing, key
+derivation, message encoding and point decompression are unchanged.
+curve25519-dalek 5.1's `decompress` still accepts the same non-canonical
+encodings as 4.1.3.
 
 Compatibility with released v0.2.0 clients is checked in two places:
 
