@@ -104,12 +104,16 @@ jobs:
   sonarcloud:
     name: SonarCloud analysis
     needs: coverage
-    # Fork and Dependabot pull requests receive no repository secrets, so the
-    # scan cannot authenticate there; every other run requires SONAR_TOKEN.
+    # Still scan when a coverage leg or the coverage floor fails: a coverage
+    # drop is when the report matters most. Forks, fork pull requests and
+    # Dependabot pull requests receive no SONAR_TOKEN, so the scan cannot
+    # authenticate there; every other run requires it.
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-       github.event.pull_request.user.login != 'dependabot[bot]')
+      !cancelled() &&
+      github.repository == 'Jeon1691/clipsync' &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -144,6 +148,9 @@ jobs:
         # Findings are reported, not enforced: ci.yml runs the -D warnings gate.
         run: cargo clippy --workspace --all-targets --locked --message-format=json > clippy-report.json
       - name: Workspace LCOV from the Linux coverage job
+        # Missing when the Linux measurement itself failed; the scan then
+        # reports without coverage and the scanner logs the absent LCOV path.
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: workspace-coverage-linux
