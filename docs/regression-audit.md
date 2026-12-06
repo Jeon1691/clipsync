@@ -1,6 +1,6 @@
 # Six-month regression-test audit — 2026-11-18
 
-The complete ledger now registers **87 of 137 distinct corrected defects (63.50%)**,
+The complete ledger now registers **89 of 139 distinct corrected defects (64.03%)**,
 meeting the Silver requirement of at least 50%. [The machine-readable ledger](regressions.json)
 and [CI checker](../scripts/check-regressions.py) preserve the full denominator
 and derive credit from concrete test references, not a manually entered Boolean.
@@ -44,9 +44,9 @@ that an assertion reproduces a historical defect.
 
 | Scope | Registered defects | Complete defects | Fraction |
 | --- | ---: | ---: | ---: |
-| Broad ledger | 87 | 137 | 63.50% |
-| Project runtime/security | 72 | 87 | 82.76% |
-| All project-authored corrections | 87 | 124 | 70.16% |
+| Broad ledger | 89 | 139 | 64.03% |
+| Project runtime/security | 73 | 88 | 82.95% |
+| All project-authored corrections | 89 | 126 | 70.63% |
 
 The original baseline increased from **24/84 (28.57%)** to **44/84 (52.38%)** without
 removing defects or treating test variants as extra bugs. The newly covered rows
@@ -253,6 +253,32 @@ the keychain, and pass with the fix. They are scoped to macOS and Windows (Linux
 has no mirror), so the row is **registered**. The complete total is
 **87/137 (63.50%)**.
 
+F138 and F139 come from triaging SonarQube Cloud findings. F138: the relay
+logged a client `Error` frame with `debug!(code, message, "client error")`, so
+the client's text and the event's own message were both recorded as `message`.
+The fmt subscriber writes `message` values verbatim, so the text appeared
+unquoted, and a newline in it began a forged relay log line. Any connected
+socket can send the frame; the event is at debug level, which the default
+`info` filter hides. The
+[fix](https://github.com/Jeon1691/clipsync/commit/bd614a0d345b35b281aa2403ed35d8df77c6a80c) records
+the text as `client_message`, which is escaped and quoted. The
+[log check](../crates/clipsync-relay/src/ws_tests.rs) fails on the old code
+and is **registered**.
+
+F139: `check-dependency-patches.py` already refused absolute and `..` member
+names, so no member could be written outside its scratch tree on Linux or
+macOS, and every archive is pinned by SHA-256. But it wrote `.git/` members into
+the scratch repository that `git apply` then runs in, kept names containing
+backslashes, silently skipped links and other non-regular members, and checked
+each member only after writing the earlier ones. The
+[fix](https://github.com/Jeon1691/clipsync/commit/edc4ac638cbb3166ac7862f172087e85132bc714) checks every
+member before writing any. With the old loop substituted back, the
+[script check](../scripts/tests/test_dependency_patch_archives.py) fails for all
+14 hostile members, so the row is **registered**. A planted `.git/config` did
+not change what `git apply` wrote in local probes, so the row records a broken
+invariant, not a demonstrated exploit. The complete total is
+**89/139 (64.03%)**.
+
 The scope table is derived from the ledger: runtime/security includes the
 `Runtime` and `Runtime-PR16` rows; project-authored corrections include every
 kind except `Dependency`. All F01–F88 rows and their existing references remain
@@ -436,6 +462,8 @@ whether the assertion meaningfully protects the stated behavior.
 | F135 | Build/CI | [35cd5c5](https://github.com/Jeon1691/clipsync/commit/35cd5c5dddbbd33c82bbc7c2d4f4cc819205a77a) | Pairing test budgets wrapped real macOS keychain writes and timed out when securityd stalled | **Uncredited** — 50/50 old vs 0/50 new stressed runs; the affected tests are not a deterministic focused regression. |
 | F136 | Runtime | [a9aa06a](https://github.com/Jeon1691/clipsync/commit/a9aa06a73231a7fb13a9381529346434599e9d98) | A creator stalled past the commitment wait could fall back although the commitment was already queued | **Registered** — [queued commitment beats the overslept wait; deadline and answer beat queued frames](../crates/clipsync-core/src/pairing.rs), paused time, all platforms. |
 | F137 | Build/CI | [f8ad08c](https://github.com/Jeon1691/clipsync/commit/f8ad08ceaf0cb3653fe02a6bbac16e4921e26f6f) | Test builds mirrored secrets into the real OS keychain, and core lib isolation depended on test order | **Registered** — [core store probe](../crates/clipsync-core/src/lib.rs) and [relay e2e probe](../crates/clipsync-relay/tests/e2e.rs) on macOS and Windows. |
+| F138 | Runtime | [bd614a0](https://github.com/Jeon1691/clipsync/commit/bd614a0d345b35b281aa2403ed35d8df77c6a80c) | Client error text was logged under the event's own message field, unquoted, and could forge relay log lines | **Registered** — [escaped client_message field, no forged line](../crates/clipsync-relay/src/ws_tests.rs), all platforms. |
+| F139 | Build/CI | [edc4ac6](https://github.com/Jeon1691/clipsync/commit/edc4ac638cbb3166ac7862f172087e85132bc714) | Patch verifier wrote archive .git members into its git apply repository and skipped non-regular members | **Registered** — [hostile archive members rejected before any write](../scripts/tests/test_dependency_patch_archives.py), Linux and macOS. |
 
 The [official Silver criterion](https://www.bestpractices.dev/en/criteria/1#regression_tests_added50)
 defines the badge requirement. This ledger's defect taxonomy and conservative
