@@ -1,6 +1,6 @@
 # Six-month regression-test audit — 2026-11-18
 
-The complete ledger now registers **87 of 140 distinct corrected defects (62.14%)**,
+The complete ledger now registers **89 of 142 distinct corrected defects (62.68%)**,
 meeting the Silver requirement of at least 50%. [The machine-readable ledger](regressions.json)
 and [CI checker](../scripts/check-regressions.py) preserve the full denominator
 and derive credit from concrete test references, not a manually entered Boolean.
@@ -44,9 +44,9 @@ that an assertion reproduces a historical defect.
 
 | Scope | Registered defects | Complete defects | Fraction |
 | --- | ---: | ---: | ---: |
-| Broad ledger | 87 | 140 | 62.14% |
-| Project runtime/security | 72 | 87 | 82.76% |
-| All project-authored corrections | 87 | 124 | 70.16% |
+| Broad ledger | 89 | 142 | 62.68% |
+| Project runtime/security | 73 | 88 | 82.95% |
+| All project-authored corrections | 89 | 126 | 70.63% |
 
 The original baseline increased from **24/84 (28.57%)** to **44/84 (52.38%)** without
 removing defects or treating test variants as extra bugs. The newly covered rows
@@ -262,6 +262,38 @@ those check that the update keeps released clients' wire format, not the
 advisories' defects. The yanked `pin-project-lite` release replaced in the same
 commit is not a defect. The complete total is **87/140 (62.14%)**.
 
+F141 and F142 come from triaging SonarQube Cloud findings. F141: the relay
+logged a client `Error` frame with `debug!(code, message, "client error")`, so
+the client's text and the event's own message were both recorded as `message`.
+The fmt subscriber writes `message` values verbatim, so the text appeared
+unquoted, and a newline in it began a forged relay log line. Any connected
+socket can send the frame; the event is at debug level, which the default
+`info` filter hides. The
+[fix](https://github.com/Jeon1691/clipsync/commit/bd614a0d345b35b281aa2403ed35d8df77c6a80c) records
+the text as `client_message`, which is escaped and quoted. The
+[log check](../crates/clipsync-relay/src/ws_tests.rs) fails on the old code
+and is **registered**. The default-level `bad control` warning had the same
+defect: it logged serde's unknown-variant error, which repeats the client's
+`type` string, with Display. [afc606f](https://github.com/Jeon1691/clipsync/commit/afc606fe48b03b6da2865788aeaa4c9b04bb5f2a) logs it quoted, and a
+[second log check](../crates/clipsync-relay/src/ws_tests.rs) fails on the old
+line.
+
+F142: `check-dependency-patches.py` already refused absolute and `..` member
+names, so no member could be written outside its scratch tree on Linux or
+macOS, and every archive is pinned by SHA-256. But it wrote `.git/` members into
+the scratch repository that `git apply` then runs in, kept names containing
+backslashes, silently skipped links and other non-regular members, and checked
+each member only after writing the earlier ones. The
+[fix](https://github.com/Jeon1691/clipsync/commit/edc4ac638cbb3166ac7862f172087e85132bc714) checks every
+member before writing any. With the old loop substituted back, the
+[script check](../scripts/tests/test_dependency_patch_archives.py) fails for all
+14 hostile members, so the row is **registered**. A planted `.git/config` did
+not change what `git apply` wrote in local probes, so the row records a broken
+invariant, not a demonstrated exploit. Review found that `.GIT/` still passed the check on
+case-insensitive macOS filesystems; [d04c560](https://github.com/Jeon1691/clipsync/commit/d04c56078ce6a5a65c2beac72b3fd9c3f0051557) compares path components
+case-insensitively. The complete total is
+**89/142 (62.68%)**.
+
 The scope table is derived from the ledger: runtime/security includes the
 `Runtime` and `Runtime-PR16` rows; project-authored corrections include every
 kind except `Dependency`. All F01–F88 rows and their existing references remain
@@ -448,6 +480,8 @@ whether the assertion meaningfully protects the stated behavior.
 | F138 | Dependency | [a9ea667](https://github.com/Jeon1691/clipsync/commit/a9ea667b14be212eb543c356af4ef9f7725b5ce8) | RUSTSEC-2026-0620: curve25519-dalek AVX-512 backend scalar multiplication arithmetic bug | **Uncredited**; No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions. The fix also added SPAKE2 and Noise KK known-answer vectors recorded with the v0.2.0 dependencies; they check wire compatibility of the update, not the advisory's defect. |
 | F139 | Dependency | [a9ea667](https://github.com/Jeon1691/clipsync/commit/a9ea667b14be212eb543c356af4ef9f7725b5ce8) | RUSTSEC-2026-0626: snow handshake error rollback did not restore the CipherState, allowing unauthenticated DoS and possible encrypted public key leak | **Uncredited**; No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions. The fix also added SPAKE2 and Noise KK known-answer vectors recorded with the v0.2.0 dependencies; they check wire compatibility of the update, not the advisory's defect. |
 | F140 | Dependency | [a9ea667](https://github.com/Jeon1691/clipsync/commit/a9ea667b14be212eb543c356af4ef9f7725b5ce8) | RUSTSEC-2026-0592: url Url::origin() stack overflow on nested blob: URLs | **Uncredited**; No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions. |
+| F141 | Runtime | [bd614a0](https://github.com/Jeon1691/clipsync/commit/bd614a0d345b35b281aa2403ed35d8df77c6a80c) | Client error text was logged under the event's own message field, unquoted, and could forge relay log lines | **Registered** — [escaped client_message field, no forged line](../crates/clipsync-relay/src/ws_tests.rs), all platforms. |
+| F142 | Build/CI | [edc4ac6](https://github.com/Jeon1691/clipsync/commit/edc4ac638cbb3166ac7862f172087e85132bc714) | Patch verifier wrote archive .git members into its git apply repository and skipped non-regular members | **Registered** — [hostile archive members rejected before any write](../scripts/tests/test_dependency_patch_archives.py), Linux and macOS. |
 
 The [official Silver criterion](https://www.bestpractices.dev/en/criteria/1#regression_tests_added50)
 defines the badge requirement. This ledger's defect taxonomy and conservative

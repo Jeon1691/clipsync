@@ -103,14 +103,14 @@ pub struct IpcServer {
 impl IpcServer {
     pub async fn bind(paths: &AppPaths) -> Result<Self> {
         let path = PathBuf::from(endpoint(paths));
-        let _ = std::fs::remove_file(&path);
+        let _ = tokio::fs::remove_file(&path).await;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            tokio::fs::create_dir_all(parent).await?;
         }
         let listener = UnixListener::bind(&path)?;
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            let _ = tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await;
         }
         Ok(Self { listener, path })
     }

@@ -16,8 +16,10 @@ on:
   push:
     branches: [ "master" ]
 
-# Declare default permissions as read only.
-permissions: read-all
+# Default for jobs without their own block; the analysis job declares exactly
+# what scorecard-action needs, and publishing requires no workflow-level write.
+permissions:
+  contents: read
 
 jobs:
   analysis:

@@ -77,7 +77,9 @@ pub async fn spawn_background_create(
                 .ok()
                 .flatten()
                 .and_then(|w| w.error);
-            let log_tail = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let log_tail = tokio::fs::read_to_string(&log_path)
+                .await
+                .unwrap_or_default();
             let detail = from_state
                 .or_else(|| extract_error_line(&log_tail))
                 .unwrap_or_else(|| format!("background worker exited ({status})"));

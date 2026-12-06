@@ -34,7 +34,7 @@ pub fn issue_token(
         rid: room_id.clone(),
         did: device_id.clone(),
         role,
-        sid: session_id.map(|s| s.to_string()),
+        sid: session_id.map(str::to_string),
         exp: (Timestamp::now() + Duration::seconds(ttl_secs)).unix_timestamp(),
     };
     let payload = serde_json::to_vec(&claims).expect("token json");

@@ -291,10 +291,7 @@ runpy.run_path(script, run_name="__main__")
             self.fail(f"unexpected discovery command: {command}")
 
         with patch.object(POLICY, "run", side_effect=cargo_output):
-            try:
-                inventory = POLICY.discover_rust_tests(self.root)
-            except POLICY.PolicyError as error:
-                self.fail(str(error))
+            inventory = POLICY.discover_rust_tests(self.root)
         self.assertEqual(inventory, {("clipsync-mobile", "lib:clipsync_mobile"): {"bridge_regression"}})
 
 

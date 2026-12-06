@@ -14,6 +14,51 @@ import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
+# Path components that must never come from an archive: parent traversal, and
+# Git metadata, which would configure the repository `git apply` runs in and
+# which the comparison below skips. Compared case-insensitively, because macOS
+# and Windows filesystems treat `.GIT` as the same directory as `.git`.
+FORBIDDEN_ARCHIVE_PARTS = {"..", ".git"}
+
+
+def has_forbidden_part(parts):
+    """Whether any path component is forbidden, ignoring case."""
+    return any(part.casefold() in FORBIDDEN_ARCHIVE_PARTS for part in parts)
+
+
+def member_destination(member, prefix, work):
+    """Return where a crate archive member belongs below work; reject anything else.
+
+    crates.io archives hold only regular files below one `name-version/` prefix.
+    Links, directories and devices are refused rather than skipped, and every
+    destination must resolve inside work, so no entry can be written elsewhere.
+    """
+    if not member.isfile():
+        raise SystemExit(f"Unsupported archive member type: {member.name}")
+    if not member.name.startswith(prefix):
+        raise SystemExit(f"Unexpected archive prefix: {member.name}")
+    name = member.name[len(prefix):]
+    relative = PurePosixPath(name)
+    if (not name or relative.is_absolute() or "\\" in name
+            or has_forbidden_part(relative.parts)):
+        raise SystemExit(f"Unsafe archive path: {member.name}")
+    base = work.resolve()
+    destination = (base / name).resolve()
+    if not destination.is_relative_to(base) or destination == base:
+        raise SystemExit(f"Unsafe archive path: {member.name}")
+    return name, destination
+
+
+def extract_archive(archive, prefix, work, excluded):
+    """Write the regular files of a crate archive below work, minus excluded names."""
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        members = tar.getmembers()
+        destinations = [(member, *member_destination(member, prefix, work)) for member in members]
+        for member, name, destination in destinations:
+            if name in excluded:
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(tar.extractfile(member).read())
 
 
 def main():
@@ -37,24 +82,11 @@ def main():
         with tempfile.TemporaryDirectory(prefix="clipsync-source-verification-") as temporary:
             work = Path(temporary)
             prefix = filename.removesuffix(".crate") + "/"
-            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-                for member in tar.getmembers():
-                    if not member.isfile():
-                        continue
-                    if not member.name.startswith(prefix):
-                        raise SystemExit(f"Unexpected archive prefix: {member.name}")
-                    name = member.name[len(prefix):]
-                    if PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts:
-                        raise SystemExit(f"Unsafe archive path: {name}")
-                    if name in catalog["excluded_archive_files"]:
-                        continue
-                    path = work / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(tar.extractfile(member).read())
+            extract_archive(archive, prefix, work, catalog["excluded_archive_files"])
             subprocess.run(["git", "init", "-q", str(work)], check=True)
             subprocess.run(["git", "-C", str(work), "apply", str(ROOT / "vendor" / source["patch"])], check=True)
             expected = {str(p.relative_to(work)): p.read_bytes() for p in work.rglob("*")
-                        if p.is_file() and ".git" not in p.relative_to(work).parts}
+                        if p.is_file() and not has_forbidden_part(p.relative_to(work).parts)}
             actual_root = ROOT / "vendor" / source["name"]
             actual = {str(p.relative_to(actual_root)): p.read_bytes() for p in actual_root.rglob("*") if p.is_file()}
             if actual != expected:

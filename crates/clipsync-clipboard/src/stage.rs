@@ -5,6 +5,7 @@
 //! read treats paths inside this directory as that image, so the original
 //! bytes stay intact and the sync loop does not echo them as a new file copy.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::item::ImageMime;
@@ -64,7 +65,7 @@ pub fn sweep_other_clipboard_files(dir: &Path, keep: &Path) {
         if path == keep {
             continue;
         }
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        let Some(name) = path.file_name().and_then(OsStr::to_str) else {
             continue;
         };
         if name.starts_with("clipboard.") || name.starts_with(".clipboard.") {
@@ -81,7 +82,7 @@ pub fn paths_are_image_sidecars(paths: &[PathBuf]) -> bool {
 }
 
 fn is_image_sidecar(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+    let Some(name) = path.file_name().and_then(OsStr::to_str) else {
         return false;
     };
     if !matches!(name, "clipboard.png" | "clipboard.jpg" | "clipboard.webp") {

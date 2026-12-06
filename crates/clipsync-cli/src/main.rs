@@ -351,13 +351,13 @@ async fn run(cli: Cli) -> Result<(), CoreError> {
             let store = LocalStore::open()?;
             let path = store.paths.log_file();
             if follow {
-                let child = std::process::Command::new("tail")
+                tokio::process::Command::new("tail")
                     .args(["-n", "100", "-f"])
                     .arg(&path)
-                    .status()?;
-                let _ = child;
+                    .status()
+                    .await?;
             } else if path.exists() {
-                print!("{}", std::fs::read_to_string(path)?);
+                print!("{}", tokio::fs::read_to_string(path).await?);
             } else {
                 emit_err(cli.json, "no logs yet");
             }
