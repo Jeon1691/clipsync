@@ -4975,7 +4975,8 @@
       "id": "F141",
       "kind": "Runtime",
       "fixes": [
-        "bd614a0d345b35b281aa2403ed35d8df77c6a80c"
+        "bd614a0d345b35b281aa2403ed35d8df77c6a80c",
+        "afc606fe48b03b6da2865788aeaa4c9b04bb5f2a"
       ],
       "description": "The relay logged a client Error frame's text under the event's own message field, so the text was written unquoted and a newline in it forged a relay log line",
       "checks": [
@@ -4990,15 +4991,28 @@
             "macos",
             "windows"
           ]
+        },
+        {
+          "kind": "rust",
+          "source": "crates/clipsync-relay/src/ws_tests.rs",
+          "package": "clipsync-relay",
+          "target": "lib:clipsync_relay",
+          "test": "ws::tests::undecodable_control_text_is_logged_quoted",
+          "platforms": [
+            "linux",
+            "macos",
+            "windows"
+          ]
         }
       ],
-      "notes": "Found by SonarQube Cloud (rust:S6677, duplicate structured-logging field). debug!(code, message, \"client error\") recorded the client-supplied text and the format string both as `message`; the fmt subscriber writes `message` values verbatim, so on 0cc5548 the captured log read `DEBUG client error code=\"...\" <client text>` and the text after a newline began its own line. Any connected socket can send the frame, authenticated or not; the event is at debug level, so the default info filter hides it. The check fails on the old code and passes with the field renamed to client_message, which the subscriber escapes and quotes."
+      "notes": "Found by SonarQube Cloud (rust:S6677, duplicate structured-logging field). debug!(code, message, \"client error\") recorded the client-supplied text and the format string both as `message`; the fmt subscriber writes `message` values verbatim, so on 0cc5548 the captured log read `DEBUG client error code=\"...\" <client text>` and the text after a newline began its own line. Any connected socket can send the frame, authenticated or not; the event is at debug level, so the default info filter hides it. The check fails on the old code and passes with the field renamed to client_message, which the subscriber escapes and quotes. A second path of the same class, the default-level `bad control` warning that logged serde's unknown-variant error (which repeats the client's type string) with Display, was fixed in afc606f and is checked by undecodable_control_text_is_logged_quoted."
     },
     {
       "id": "F142",
       "kind": "Build/CI",
       "fixes": [
-        "edc4ac638cbb3166ac7862f172087e85132bc714"
+        "edc4ac638cbb3166ac7862f172087e85132bc714",
+        "d04c56078ce6a5a65c2beac72b3fd9c3f0051557"
       ],
       "description": "The dependency patch verifier wrote archive .git members into the scratch repository it runs git apply in, kept backslash names, silently skipped links and other non-regular members, and validated each member only after writing the earlier ones",
       "checks": [
@@ -5012,7 +5026,7 @@
           ]
         }
       ],
-      "notes": "Found while triaging SonarQube Cloud pythonsecurity:S6096 (zip slip). The old loop already refused absolute and `..` names, so on Linux and macOS no member could be written outside the scratch tree, and the archives are pinned by SHA-256. With the old extraction loop substituted back, the check fails for all 14 hostile members: `.git/config`, `src/.git/hooks/...` and a backslash name are written, symlink, hardlink, directory and FIFO members are skipped, empty and `.` names raise IsADirectoryError, and the remaining rejections happen only after an earlier valid member was written. Planting .git/config did not change what git apply wrote in local probes (core.worktree, core.fsmonitor, core.pager and an alias were tried), so the row records a broken invariant, not a demonstrated exploit. Script tests do not run on Windows in CI."
+      "notes": "Found while triaging SonarQube Cloud pythonsecurity:S6096 (zip slip). The old loop already refused absolute and `..` names, so on Linux and macOS no member could be written outside the scratch tree, and the archives are pinned by SHA-256. With the old extraction loop substituted back, the check fails for all 14 hostile members: `.git/config`, `src/.git/hooks/...` and a backslash name are written, symlink, hardlink, directory and FIFO members are skipped, empty and `.` names raise IsADirectoryError, and the remaining rejections happen only after an earlier valid member was written. Planting .git/config did not change what git apply wrote in local probes (core.worktree, core.fsmonitor, core.pager and an alias were tried), so the row records a broken invariant, not a demonstrated exploit. Script tests do not run on Windows in CI. Review then found that `.GIT/` passed the case-sensitive check on case-insensitive macOS filesystems; d04c560 compares components case-insensitively, and the hostile list now includes .GIT and .Git members."
     }
   ]
 }

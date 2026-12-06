@@ -272,7 +272,11 @@ socket can send the frame; the event is at debug level, which the default
 [fix](https://github.com/Jeon1691/clipsync/commit/bd614a0d345b35b281aa2403ed35d8df77c6a80c) records
 the text as `client_message`, which is escaped and quoted. The
 [log check](../crates/clipsync-relay/src/ws_tests.rs) fails on the old code
-and is **registered**.
+and is **registered**. The default-level `bad control` warning had the same
+defect: it logged serde's unknown-variant error, which repeats the client's
+`type` string, with Display. [afc606f](https://github.com/Jeon1691/clipsync/commit/afc606fe48b03b6da2865788aeaa4c9b04bb5f2a) logs it quoted, and a
+[second log check](../crates/clipsync-relay/src/ws_tests.rs) fails on the old
+line.
 
 F142: `check-dependency-patches.py` already refused absolute and `..` member
 names, so no member could be written outside its scratch tree on Linux or
@@ -285,7 +289,9 @@ member before writing any. With the old loop substituted back, the
 [script check](../scripts/tests/test_dependency_patch_archives.py) fails for all
 14 hostile members, so the row is **registered**. A planted `.git/config` did
 not change what `git apply` wrote in local probes, so the row records a broken
-invariant, not a demonstrated exploit. The complete total is
+invariant, not a demonstrated exploit. Review found that `.GIT/` still passed the check on
+case-insensitive macOS filesystems; [d04c560](https://github.com/Jeon1691/clipsync/commit/d04c56078ce6a5a65c2beac72b3fd9c3f0051557) compares path components
+case-insensitively. The complete total is
 **89/142 (62.68%)**.
 
 The scope table is derived from the ledger: runtime/security includes the
