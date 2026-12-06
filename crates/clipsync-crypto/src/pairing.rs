@@ -666,6 +666,66 @@ mod tests {
         );
     }
 
+    /// Wire messages and secrets recorded from unmodified spake2 0.4.0 on
+    /// curve25519-dalek 4.1.3 (the v0.2.0 release dependencies) for the
+    /// seeded run in `seeded_pairing_pins_the_end_to_end_sas_vector`. Any
+    /// later SPAKE2 or curve backend must reproduce every byte.
+    const SPAKE2_VECTOR_MSG_A: &str =
+        "41fde3a88f2032943c3d8b1b84751edc0b48a4ab209ee9b3a3b5ea6e8747cecab0";
+    const SPAKE2_VECTOR_MSG_B: &str =
+        "42832a10de7d495ab7b742fe39b82a6f84a27183778875242aab7a65a5f6f5e9b7";
+    const SPAKE2_VECTOR_SHARED_KEY: &str =
+        "d29f9f4f8755e422e915ed03be6bd051fa079ac11a435f2889b7fce8571f4c60";
+    const SPAKE2_VECTOR_TRANSCRIPT_HASH: &str =
+        "f9a5760cb91ba5cc8788236da96d6558096125341b64a54ba9f40bf8f452cd6b";
+    const SPAKE2_VECTOR_ROOM_ROOT_KEY: &str =
+        "dbca10951e21a6744573e43ff3584c0c126823fae82cd7f86cc3377823f8ecbd";
+    const SPAKE2_VECTOR_CONFIRM_MAC_A: &str =
+        "6fcaa0a555adabc547d738223bd86c8e1d77bd3156e560738bc247613ae8ccc0";
+
+    #[test]
+    fn seeded_spake2_reproduces_the_released_wire_and_key_vector() {
+        const PASSWORD: &str = "482913";
+        const SEED_A: u64 = 11;
+        const SEED_B: u64 = 12;
+        let session = PairingSessionId::from("01JCLIPSYNCSASVECTOR00000");
+        let a = DeviceId::from("dev-a");
+        let b = DeviceId::from("dev-b");
+
+        // The raw SPAKE2 secret, before ClipSync's own derivation.
+        let pw = Password::new(PASSWORD.as_bytes());
+        let (id_a, id_b) = (Identity::new(b"dev-a"), Identity::new(b"dev-b"));
+        let (raw_a, raw_msg_a) =
+            Spake2::<Ed25519Group>::start_a_with_rng(&pw, &id_a, &id_b, SeededRng(SEED_A));
+        let (raw_b, raw_msg_b) =
+            Spake2::<Ed25519Group>::start_b_with_rng(&pw, &id_a, &id_b, SeededRng(SEED_B));
+        assert_eq!(hex::encode(&raw_msg_a), SPAKE2_VECTOR_MSG_A);
+        assert_eq!(hex::encode(&raw_msg_b), SPAKE2_VECTOR_MSG_B);
+        let shared_a = raw_a.finish(&raw_msg_b).unwrap();
+        assert_eq!(shared_a, raw_b.finish(&raw_msg_a).unwrap());
+        assert_eq!(hex::encode(&shared_a), SPAKE2_VECTOR_SHARED_KEY);
+
+        // The same run through the pairing API.
+        let sa = seeded(PairingRole::A, SEED_A, PASSWORD, &session, &a, &b);
+        let sb = seeded(PairingRole::B, SEED_B, PASSWORD, &session, &a, &b);
+        assert_eq!(hex::encode(&sa.outbound), SPAKE2_VECTOR_MSG_A);
+        assert_eq!(hex::encode(&sb.outbound), SPAKE2_VECTOR_MSG_B);
+        let (msg_a, msg_b) = (sa.outbound.clone(), sb.outbound.clone());
+        let ka = finish_pairing(sa, &msg_b).unwrap();
+        let kb = finish_pairing(sb, &msg_a).unwrap();
+        for keys in [&ka, &kb] {
+            assert_eq!(
+                hex::encode(keys.transcript_hash),
+                SPAKE2_VECTOR_TRANSCRIPT_HASH
+            );
+            assert_eq!(hex::encode(keys.room_root_key), SPAKE2_VECTOR_ROOM_ROOT_KEY);
+            assert_eq!(
+                hex::encode(confirm_mac(keys, PairingRole::A)),
+                SPAKE2_VECTOR_CONFIRM_MAC_A
+            );
+        }
+    }
+
     /// Two honest devices in the order the protocol fixes: the joiner (B)
     /// commits, the creator (A) answers with its message, B reveals.
     fn committed_exchange(code: &str) -> (PairingKeys, PairingKeys) {

@@ -4943,6 +4943,36 @@
     },
     {
       "id": "F138",
+      "kind": "Dependency",
+      "fixes": [
+        "a9ea667b14be212eb543c356af4ef9f7725b5ce8"
+      ],
+      "description": "RUSTSEC-2026-0620: curve25519-dalek AVX-512 backend scalar multiplication arithmetic bug",
+      "checks": [],
+      "notes": "No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions. The fix also added SPAKE2 and Noise KK known-answer vectors recorded with the v0.2.0 dependencies; they check wire compatibility of the update, not the advisory's defect."
+    },
+    {
+      "id": "F139",
+      "kind": "Dependency",
+      "fixes": [
+        "a9ea667b14be212eb543c356af4ef9f7725b5ce8"
+      ],
+      "description": "RUSTSEC-2026-0626: snow handshake error rollback did not restore the CipherState, allowing unauthenticated DoS and possible encrypted public key leak",
+      "checks": [],
+      "notes": "No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions. The fix also added SPAKE2 and Noise KK known-answer vectors recorded with the v0.2.0 dependencies; they check wire compatibility of the update, not the advisory's defect."
+    },
+    {
+      "id": "F140",
+      "kind": "Dependency",
+      "fixes": [
+        "a9ea667b14be212eb543c356af4ef9f7725b5ce8"
+      ],
+      "description": "RUSTSEC-2026-0592: url Url::origin() stack overflow on nested blob: URLs",
+      "checks": [],
+      "notes": "No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions."
+    },
+    {
+      "id": "F141",
       "kind": "Runtime",
       "fixes": [
         "bd614a0d345b35b281aa2403ed35d8df77c6a80c"
@@ -4965,7 +4995,7 @@
       "notes": "Found by SonarQube Cloud (rust:S6677, duplicate structured-logging field). debug!(code, message, \"client error\") recorded the client-supplied text and the format string both as `message`; the fmt subscriber writes `message` values verbatim, so on 0cc5548 the captured log read `DEBUG client error code=\"...\" <client text>` and the text after a newline began its own line. Any connected socket can send the frame, authenticated or not; the event is at debug level, so the default info filter hides it. The check fails on the old code and passes with the field renamed to client_message, which the subscriber escapes and quotes."
     },
     {
-      "id": "F139",
+      "id": "F142",
       "kind": "Build/CI",
       "fixes": [
         "edc4ac638cbb3166ac7862f172087e85132bc714"

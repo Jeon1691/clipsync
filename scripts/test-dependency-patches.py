@@ -41,8 +41,11 @@ def main():
     shutil.copyfile(ROOT / "vendor/test-workspace.Cargo.lock", work / "Cargo.lock")
     command = ["cargo"] + ([f"+{args.toolchain}"] if args.toolchain else [])
     command += ["test", "--locked", "--manifest-path", str(work / "Cargo.toml"), "--lib", "--tests"]
-    for name in ["askama_derive", "atspi-common", "zbus-lockstep", "zbus-lockstep-macros", "uniffi_internal_macros"]:
+    for name in ["askama_derive", "atspi-common", "zbus-lockstep", "zbus-lockstep-macros", "uniffi_internal_macros",
+                 "spake2"]:
         command += ["-p", name]
+    # spake2's python-spake2 compatibility vectors are compiled only with `std`.
+    command += ["--features", "spake2/std"]
     env = dict(os.environ, CARGO_TARGET_DIR=str(target / "patch-tests"))
     subprocess.run(command, cwd=ROOT, env=env, check=True)
 
