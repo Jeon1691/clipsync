@@ -101,6 +101,65 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  sonarcloud:
+    name: SonarCloud analysis
+    needs: coverage
+    # Still scan when a coverage leg or the coverage floor fails: a coverage
+    # drop is when the report matters most. Forks, fork pull requests and
+    # Dependabot pull requests receive no SONAR_TOKEN, so the scan cannot
+    # authenticate there; every other run requires it.
+    if: >-
+      !cancelled() &&
+      github.repository == 'Jeon1691/clipsync' &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Lint with the stable toolchain that ci.yml gates on, not the coverage nightly.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Require the SonarCloud token
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "::error::Set the SONAR_TOKEN repository secret to a SonarQube Cloud token for Jeon1691_clipsync."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history lets SonarQube Cloud attribute new code and blame lines.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: sonarcloud-clippy
+      - name: Linux desktop and clipboard dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev
+      - name: Clippy report for SonarCloud
+        # Findings are reported, not enforced: ci.yml runs the -D warnings gate.
+        run: cargo clippy --workspace --all-targets --locked --message-format=json > clippy-report.json
+      - name: Workspace LCOV from the Linux coverage job
+        # Missing when the Linux measurement itself failed; the scan then
+        # reports without coverage and the scanner logs the absent LCOV path.
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: workspace-coverage-linux
+          path: coverage
+      - name: SonarCloud scan
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
   crypto-fuzz:
     name: AEAD properties with AddressSanitizer
     runs-on: ubuntu-latest
