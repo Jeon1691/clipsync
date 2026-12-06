@@ -4,6 +4,8 @@
 [![Release](https://img.shields.io/github/v/release/Jeon1691/clipsync?label=release&color=2ea44f)](https://github.com/Jeon1691/clipsync/releases/latest)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Jeon1691/clipsync/badge)](https://scorecard.dev/viewer/?uri=github.com/Jeon1691/clipsync)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16709/badge)](https://www.bestpractices.dev/projects/16709)
+[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=Jeon1691_clipsync&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=Jeon1691_clipsync)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=Jeon1691_clipsync&metric=coverage)](https://sonarcloud.io/component_measures?id=Jeon1691_clipsync&metric=coverage)
 [![Security audit](https://github.com/Jeon1691/clipsync/actions/workflows/security.yml/badge.svg?branch=master)](https://github.com/Jeon1691/clipsync/actions/workflows/security.yml)
 [![Reproducible build](https://github.com/Jeon1691/clipsync/actions/workflows/reproducible.yml/badge.svg?branch=master)](https://github.com/Jeon1691/clipsync/actions/workflows/reproducible.yml)
 [![License: MIT](https://img.shields.io/github/license/Jeon1691/clipsync)](LICENSE)
