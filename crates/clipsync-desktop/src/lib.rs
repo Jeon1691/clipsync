@@ -75,7 +75,7 @@ pub fn local_status(app: &App) -> Result<DeskStatus, String> {
 }
 
 pub fn normalize_join_code(raw: &str) -> Option<String> {
-    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
     if digits.len() == 6 {
         Some(digits)
     } else {

@@ -1,5 +1,6 @@
 // Copyright the ClipSync contributors.
 // SPDX-License-Identifier: MIT
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -29,7 +30,7 @@ impl Tool {
     fn new(bin: PathBuf, args: &[&str]) -> Self {
         Self {
             bin,
-            args: args.iter().map(|s| s.to_string()).collect(),
+            args: args.iter().map(ToString::to_string).collect(),
         }
     }
 }
@@ -304,7 +305,7 @@ fn parse_uri_list(bytes: &[u8]) -> Result<Option<ClipboardItem>> {
         }
         let name = path
             .file_name()
-            .and_then(|s| s.to_str())
+            .and_then(OsStr::to_str)
             .ok_or_else(|| ClipboardError::Message("invalid file name".into()))?
             .to_string();
         let bytes = std::fs::read(&path)?;

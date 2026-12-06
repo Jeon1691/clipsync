@@ -249,7 +249,7 @@ impl ClipSyncClient {
         paths
             .ensure()
             .map_err(|e| MobileError::Message(e.to_string()))?;
-        let app = App::open_from(paths).map_err(MobileError::from)?;
+        let app = App::open_from(paths)?;
         app.init(Some(relay_url))?;
         let rt = Runtime::new().map_err(|e| MobileError::Message(e.to_string()))?;
         Ok(Arc::new(Self {
@@ -261,7 +261,7 @@ impl ClipSyncClient {
 
     pub fn status(&self) -> Result<MobileStatus, MobileError> {
         let id = self.app.identity()?;
-        let cfg = self.app.store.load_config().map_err(MobileError::from)?;
+        let cfg = self.app.store.load_config()?;
         let room = self.app.store.current_room().ok();
         Ok(MobileStatus {
             device_id: id.device_id.to_string(),

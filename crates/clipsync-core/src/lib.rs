@@ -416,7 +416,7 @@ async fn load_push_item(
             let bytes = std::fs::read(p)?;
             let name = p
                 .file_name()
-                .and_then(|s| s.to_str())
+                .and_then(std::ffi::OsStr::to_str)
                 .ok_or_else(|| CoreError::Message("invalid file name".into()))?
                 .to_string();
             out.push(FileRef {
