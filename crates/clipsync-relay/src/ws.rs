@@ -787,13 +787,18 @@ async fn handle_control_from(
             }));
             Ok(())
         }
-        ControlMessage::Error { code, message } => {
+        ControlMessage::Error {
+            code,
+            message: client_message,
+        } => {
             if let Some(c) = ctx {
                 if let Some(sid) = &c.pairing_sid {
                     state.abort_pairing(sid);
                 }
             }
-            debug!(code, message, "client error");
+            // `message` is the event's own field: client text recorded under
+            // that name would be written unquoted, so it could forge log lines.
+            debug!(code, client_message, "client error");
             Ok(())
         }
         other => {
