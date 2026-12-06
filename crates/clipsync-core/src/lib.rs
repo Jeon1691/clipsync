@@ -407,13 +407,13 @@ async fn load_push_item(
     if !files.is_empty() {
         let mut out = Vec::new();
         for p in files {
-            let meta = std::fs::symlink_metadata(p)?;
+            let meta = tokio::fs::symlink_metadata(p).await?;
             if meta.file_type().is_symlink() || meta.is_dir() {
                 return Err(CoreError::Message(
                     "directory and symlink paths are rejected".into(),
                 ));
             }
-            let bytes = std::fs::read(p)?;
+            let bytes = tokio::fs::read(p).await?;
             let name = p
                 .file_name()
                 .and_then(std::ffi::OsStr::to_str)
