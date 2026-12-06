@@ -97,9 +97,13 @@ the minimum Rust version, stability and platform contracts, relay end-to-end
 tests, image/file format transfers, desktop builds, CLI smoke tests, and script
 parsing. The [security workflow](.github/workflows/security.yml) audits both
 lockfiles and fuzzes the protocol. CodeQL analysis is configured through
-GitHub's code-scanning setup. SonarQube Cloud Automatic Analysis reads its scope
-from [.sonarcloud.properties](.sonarcloud.properties), which marks test sources
-and excludes the [vendored dependency patches](vendor/README.md).
+GitHub's code-scanning setup. SonarQube Cloud runs as CI-based analysis in the
+[coverage workflow](.github/workflows/coverage.yml), importing the Linux LCOV
+report and a Clippy JSON report. It reads its scope from
+[sonar-project.properties](sonar-project.properties), which marks test sources
+and excludes the [vendored dependency patches](vendor/README.md). Automatic
+Analysis must stay disabled for the project, because SonarQube Cloud fails CI
+scans while it is enabled.
 
 ## Requirements for accepted changes
 
