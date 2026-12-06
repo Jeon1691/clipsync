@@ -177,6 +177,72 @@ mod tests {
         assert!(!legacy_read(&mut resp, &message));
     }
 
+    /// Handshake and transport bytes recorded from snow 0.10.0 on
+    /// curve25519-dalek 4.1.3 (the v0.2.0 release dependencies) with fixed
+    /// static and ephemeral keys. Any later Noise or curve backend must
+    /// reproduce every byte.
+    const KK_VECTOR_MESSAGE_1: &str = "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b1408d80ebba6e8154a888576c9e1a79c227f0f4de121d2";
+    const KK_VECTOR_MESSAGE_2: &str = "ffc951aa6f2fa03096d1d1b579735b2f6f84019fe2f617aa65ff3d68705f252774de187b0e9244eeebb4b9bced4f912a849a5ba6eff4";
+    const KK_VECTOR_TRANSPORT_A_TO_B: &str = "9cce37e514181ac93b02aa77090d81483ddd0873";
+    const KK_VECTOR_TRANSPORT_B_TO_A: &str = "df1a86e34b3ea6e3ef9e5c56c3f9ff15e89e666d";
+
+    #[test]
+    fn noise_kk_reproduces_the_released_wire_vector() {
+        const INITIATOR_STATIC: [u8; 32] = [41; 32];
+        const RESPONDER_STATIC: [u8; 32] = [42; 32];
+        const INITIATOR_EPHEMERAL: [u8; 32] = [51; 32];
+        const RESPONDER_EPHEMERAL: [u8; 32] = [52; 32];
+        fn fixed(
+            local: [u8; 32],
+            remote: [u8; 32],
+            ephemeral: &[u8; 32],
+            initiator: bool,
+        ) -> snow::HandshakeState {
+            let remote = PublicKey::from(&StaticSecret::from(remote));
+            let builder = Builder::new(NOISE_PATTERN.parse().unwrap())
+                .local_private_key(&local)
+                .unwrap()
+                .remote_public_key(remote.as_bytes())
+                .unwrap()
+                .fixed_ephemeral_key_for_testing_only(ephemeral);
+            if initiator {
+                builder.build_initiator().unwrap()
+            } else {
+                builder.build_responder().unwrap()
+            }
+        }
+        let mut init = NoiseHandshake {
+            inner: fixed(
+                INITIATOR_STATIC,
+                RESPONDER_STATIC,
+                &INITIATOR_EPHEMERAL,
+                true,
+            ),
+        };
+        let mut resp = NoiseHandshake {
+            inner: fixed(
+                RESPONDER_STATIC,
+                INITIATOR_STATIC,
+                &RESPONDER_EPHEMERAL,
+                false,
+            ),
+        };
+        let first = init.write_message_with_payload(b"caps-a").unwrap();
+        assert_eq!(hex::encode(&first), KK_VECTOR_MESSAGE_1);
+        assert_eq!(resp.read_message(&first).unwrap(), b"caps-a");
+        let second = resp.write_message_with_payload(b"caps-b").unwrap();
+        assert_eq!(hex::encode(&second), KK_VECTOR_MESSAGE_2);
+        assert_eq!(init.read_message(&second).unwrap(), b"caps-b");
+        let mut a = init.into_transport().unwrap();
+        let mut b = resp.into_transport().unwrap();
+        let to_b = a.encrypt(b"ping").unwrap();
+        assert_eq!(hex::encode(&to_b), KK_VECTOR_TRANSPORT_A_TO_B);
+        assert_eq!(b.decrypt(&to_b).unwrap(), b"ping");
+        let to_a = b.encrypt(b"pong").unwrap();
+        assert_eq!(hex::encode(&to_a), KK_VECTOR_TRANSPORT_B_TO_A);
+        assert_eq!(a.decrypt(&to_a).unwrap(), b"pong");
+    }
+
     #[test]
     fn payloads_are_bound_to_the_pinned_static_keys() {
         let a = StaticSecret::from([71u8; 32]);
