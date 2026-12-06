@@ -98,7 +98,7 @@ RustSec maintenance-advisory packages while retaining accessibility, title text,
 clipboard formats, both renderers, and mobile bindings. The audited lockfiles
 are clean without advisory ignores; the former chrono unmaintained advisory
 (RUSTSEC-2026-0543) was resolved by replacing chrono (see
-[security alerts](security-alerts.md#unmaintained-time-crates)). Eight explicit source patches now require
+[security alerts](security-alerts.md#unmaintained-time-crates)). Nine explicit source patches now require
 ClipSync maintenance; their source hashes, complete diffs, licenses, review
 cadence, and retirement conditions are documented. This is an actual component
 migration with Rust 1.95 as the tested minimum. A clean local audit does not

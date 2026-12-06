@@ -1,6 +1,6 @@
 # Six-month regression-test audit — 2026-11-18
 
-The complete ledger now registers **87 of 137 distinct corrected defects (63.50%)**,
+The complete ledger now registers **87 of 140 distinct corrected defects (62.14%)**,
 meeting the Silver requirement of at least 50%. [The machine-readable ledger](regressions.json)
 and [CI checker](../scripts/check-regressions.py) preserve the full denominator
 and derive credit from concrete test references, not a manually entered Boolean.
@@ -44,7 +44,7 @@ that an assertion reproduces a historical defect.
 
 | Scope | Registered defects | Complete defects | Fraction |
 | --- | ---: | ---: | ---: |
-| Broad ledger | 87 | 137 | 63.50% |
+| Broad ledger | 87 | 140 | 62.14% |
 | Project runtime/security | 72 | 87 | 82.76% |
 | All project-authored corrections | 87 | 124 | 70.16% |
 
@@ -253,6 +253,15 @@ the keychain, and pass with the fix. They are scoped to macOS and Windows (Linux
 has no mirror), so the row is **registered**. The complete total is
 **87/137 (63.50%)**.
 
+F138–F140 record the December 2026 RustSec vulnerability advisories fixed in
+[a9ea667](https://github.com/Jeon1691/clipsync/commit/a9ea667b14be212eb543c356af4ef9f7725b5ce8): curve25519-dalek
+(RUSTSEC-2026-0620), snow (RUSTSEC-2026-0626) and url (RUSTSEC-2026-0592).
+Like F73–F84 they are `Dependency` rows and stay **uncredited**: the fix adds
+SPAKE2 and Noise KK known-answer vectors from the v0.2.0 dependencies, but
+those check that the update keeps released clients' wire format, not the
+advisories' defects. The yanked `pin-project-lite` release replaced in the same
+commit is not a defect. The complete total is **87/140 (62.14%)**.
+
 The scope table is derived from the ledger: runtime/security includes the
 `Runtime` and `Runtime-PR16` rows; project-authored corrections include every
 kind except `Dependency`. All F01–F88 rows and their existing references remain
@@ -436,6 +445,9 @@ whether the assertion meaningfully protects the stated behavior.
 | F135 | Build/CI | [35cd5c5](https://github.com/Jeon1691/clipsync/commit/35cd5c5dddbbd33c82bbc7c2d4f4cc819205a77a) | Pairing test budgets wrapped real macOS keychain writes and timed out when securityd stalled | **Uncredited** — 50/50 old vs 0/50 new stressed runs; the affected tests are not a deterministic focused regression. |
 | F136 | Runtime | [a9aa06a](https://github.com/Jeon1691/clipsync/commit/a9aa06a73231a7fb13a9381529346434599e9d98) | A creator stalled past the commitment wait could fall back although the commitment was already queued | **Registered** — [queued commitment beats the overslept wait; deadline and answer beat queued frames](../crates/clipsync-core/src/pairing.rs), paused time, all platforms. |
 | F137 | Build/CI | [f8ad08c](https://github.com/Jeon1691/clipsync/commit/f8ad08ceaf0cb3653fe02a6bbac16e4921e26f6f) | Test builds mirrored secrets into the real OS keychain, and core lib isolation depended on test order | **Registered** — [core store probe](../crates/clipsync-core/src/lib.rs) and [relay e2e probe](../crates/clipsync-relay/tests/e2e.rs) on macOS and Windows. |
+| F138 | Dependency | [a9ea667](https://github.com/Jeon1691/clipsync/commit/a9ea667b14be212eb543c356af4ef9f7725b5ce8) | RUSTSEC-2026-0620: curve25519-dalek AVX-512 backend scalar multiplication arithmetic bug | **Uncredited**; No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions. The fix also added SPAKE2 and Noise KK known-answer vectors recorded with the v0.2.0 dependencies; they check wire compatibility of the update, not the advisory's defect. |
+| F139 | Dependency | [a9ea667](https://github.com/Jeon1691/clipsync/commit/a9ea667b14be212eb543c356af4ef9f7725b5ce8) | RUSTSEC-2026-0626: snow handshake error rollback did not restore the CipherState, allowing unauthenticated DoS and possible encrypted public key leak | **Uncredited**; No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions. The fix also added SPAKE2 and Noise KK known-answer vectors recorded with the v0.2.0 dependencies; they check wire compatibility of the update, not the advisory's defect. |
+| F140 | Dependency | [a9ea667](https://github.com/Jeon1691/clipsync/commit/a9ea667b14be212eb543c356af4ef9f7725b5ce8) | RUSTSEC-2026-0592: url Url::origin() stack overflow on nested blob: URLs | **Uncredited**; No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions. |
 
 The [official Silver criterion](https://www.bestpractices.dev/en/criteria/1#regression_tests_added50)
 defines the badge requirement. This ledger's defect taxonomy and conservative

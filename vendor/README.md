@@ -1,6 +1,6 @@
 # ClipSync-maintained dependency compatibility patches
 
-These eight directories are **local compatibility and reproducibility forks maintained by ClipSync**.
+These nine directories are **local compatibility and reproducibility forks maintained by ClipSync**.
 They are not upstream releases or upstream-approved fixes. Cargo selects them
 explicitly through `[patch.crates-io]`; package names and release versions remain
 those of their source distributions. The upstreams remain the authorities for
@@ -25,6 +25,7 @@ modifications use each source's existing license expression.
 | atspi-proxies 0.13.0 | Use zbus 6 proxy builders and wire types. Preserve all proxy interfaces. | Compatible AT-SPI proxies release using zbus 6. |
 | zbus-lockstep 0.7.0 | Use zbus 6 and zbus_xml 6 signatures, XML iterators, and errors. Keep XML signature checks and add negative XML/interface/member/argument checks. | Compatible upstream validator release using zbus 6. |
 | zbus-lockstep-macros 0.7.0 | Emit zbus 6 type paths and use zbus_xml 6. | Compatible upstream macro release using zbus 6. |
+| spake2 0.4.0 | Build on curve25519-dalek 5.1, which fixes [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620); 4.x has no fix. Draw random scalars exactly as curve25519-dalek 4.1.3's `Scalar::random` did (64 RNG bytes reduced modulo the group order), keeping the rand_core 0.6 API; declare Rust 1.85, curve25519-dalek 5.1's minimum. The group, M/N/S constants, password hashing, transcript, key derivation and message encoding are unchanged; the upstream python-spake2 vectors and ClipSync's recorded v0.2.0 wire/key vector pass. | A stable spake2 release on curve25519-dalek >=5.1 that reproduces the same vectors; 0.5.0-pre.0, a pre-release with pre-release dependencies, was the latest checked on 2026-12-06. |
 
 AccessKit's archives omit their workspace license files; `LICENSE-APACHE` and
 `LICENSE-MIT` are copied from their pinned upstream revision
@@ -45,7 +46,8 @@ must pass the same behavior tests before removing a patch.
 # archives from the pinned static.crates.io URLs. No source file is modified.
 python3 scripts/check-dependency-patches.py --offline
 # Tests disposable copies: parser config, wire round trips, malformed inputs,
-# XML signatures, compile-time validators, and deterministic Node traversal.
+# XML signatures, compile-time validators, deterministic Node traversal, and
+# the python-spake2 compatibility vectors.
 python3 scripts/test-dependency-patches.py --toolchain 1.100.0
 ```
 

@@ -14,7 +14,7 @@ it belongs in v0.2.0, not a patch release advertised as Rust 1.88 compatible.
 | zvariant / RUSTSEC-2026-0370 | AccessKit/AT-SPI compatibility patches → maintained zbus 6.3 wire implementation. |
 | zvariant_derive / RUSTSEC-2026-0372 | zbus 6.3 macros replace the old standalone wire derives. |
 
-The eight explicit source patches are **ClipSync-maintained compatibility and reproducibility forks**,
+The nine explicit source patches are **ClipSync-maintained compatibility and reproducibility forks**,
 not a claim that the affected upstreams have published fixes. Their exact scope,
 original archive hashes, pinned Git revisions, full local diffs, licenses,
 maintenance owner, review cadence, and retirement conditions are in
@@ -34,6 +34,36 @@ keeps the first occurrence of each field type in declaration order. This preserv
 the emitted checks and traversal behavior. Its tests cover repeated expansion,
 all struct and enum fields, duplicate field values, and recursive descendants.
 The backport must be retired when a compatible released UniFFI includes the fix.
+
+## SPAKE2 on curve25519-dalek 5.1 (December 2026)
+
+[RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620) affects
+curve25519-dalek before 5.1.0, with no 4.x fix. snow 0.10.3 and x25519-dalek 3
+already use 5.1, but spake2 0.4.0 requires curve25519-dalek 4. The only newer
+spake2, 0.5.0-pre.0, is a pre-release that depends on pre-release getrandom,
+rand_core and hkdf versions. Its algorithm is unchanged from 0.4.0, but its
+public RNG API is not, so it is not adopted.
+
+The ninth source patch therefore ports spake2 0.4.0 itself. Only the curve
+dependency, the declared Rust minimum (1.85, curve25519-dalek 5.1's) and the
+scalar draw change. curve25519-dalek 5's `Scalar::random` takes rand_core 0.10
+RNGs, so the port fills 64 RNG bytes and reduces them modulo the group order,
+which is exactly what curve25519-dalek 4.1.3's `Scalar::random` does. The
+group, the M/N/S constants, password hashing, transcript hashing, key
+derivation, message encoding and point decompression are unchanged.
+curve25519-dalek 5.1's `decompress` still accepts the same non-canonical
+encodings as 4.1.3.
+
+Compatibility with released v0.2.0 clients is checked in two places:
+
+- `clipsync-crypto` pins vectors recorded with the unmodified v0.2.0
+  dependencies before the switch. `pairing::tests::seeded_spake2_reproduces_the_released_wire_and_key_vector`
+  covers both SPAKE2 messages, the raw shared secret, the transcript hash, the
+  room root key and the confirm MAC. `noise::tests::noise_kk_reproduces_the_released_wire_vector`
+  covers both `Noise_KK_25519_AESGCM_SHA256` handshake messages and transport
+  records under fixed keys, because snow moved to the same curve release.
+- The disposable vendor workspace runs spake2's own tests with `std`. These
+  include its python-spake2 interoperability vectors.
 
 ## Compatibility decisions
 
@@ -117,8 +147,8 @@ runs on every pull request, default-branch push, weekly schedule and manual
 request. `Dependency source and upstream tests` verifies every original source
 archive against the catalog checksum, applies its full recorded patch, and
 compares every resulting source file with the vendored copy. It then executes
-the existing upstream parser, AT-SPI wire/schema, XML and macro tests from
-disposable copies. These checks fail the job on errors; no validator or
+the existing upstream parser, AT-SPI wire/schema, XML, macro and SPAKE2
+compatibility tests from disposable copies. These checks fail the job on errors; no validator or
 accessibility interface is disabled to obtain a pass.
 
 The independent `vendor/test-workspace.Cargo.lock` freezes the disposable

@@ -30,3 +30,8 @@ bench = false
 
 [workspace]
 members = ["."]
+
+# The fuzz targets link clipsync-crypto, so they use the same SPAKE2 source
+# patch as the main workspace; see vendor/README.md.
+[patch.crates-io]
+spake2 = { path = "../vendor/spake2" }

@@ -1,0 +1,50 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -11,7 +11,7 @@
+ 
+ [package]
+ edition = "2021"
+-rust-version = "1.60"
++rust-version = "1.85"
+ name = "spake2"
+ version = "0.4.0"
+ authors = ["Brian Warner <warner@lothar.com>"]
+@@ -44,8 +44,7 @@
+ harness = false
+ 
+ [dependencies.curve25519-dalek]
+-version = "4"
+-features = ["rand_core"]
++version = "5.1"
+ default-features = false
+ 
+ [dependencies.hkdf]
+--- a/src/ed25519.rs
++++ b/src/ed25519.rs
+@@ -7,6 +7,10 @@
+ use rand_core::{CryptoRng, RngCore};
+ use sha2::{Digest, Sha256};
+ 
++/// Input width of `Scalar::from_bytes_mod_order_wide`: 512 random bits,
++/// reduced modulo the ~2^252 group order with negligible bias.
++const WIDE_SCALAR_BYTES: usize = 64;
++
+ /// Ed25519 elliptic curve group.
+ #[derive(Debug, PartialEq, Eq)]
+ pub struct Ed25519Group;
+@@ -64,7 +68,14 @@
+     where
+         T: RngCore + CryptoRng,
+     {
+-        c2_Scalar::random(cspring)
++        // curve25519-dalek 5 takes rand_core 0.10 RNGs in `Scalar::random`,
++        // while this crate's API keeps rand_core 0.6. Draw the scalar exactly
++        // as curve25519-dalek 4.1.3's `Scalar::random` did: fill
++        // `WIDE_SCALAR_BYTES` from the RNG and reduce them modulo the group
++        // order, so the same RNG output yields the same scalar.
++        let mut scalar_bytes = [0u8; WIDE_SCALAR_BYTES];
++        cspring.fill_bytes(&mut scalar_bytes);
++        c2_Scalar::from_bytes_mod_order_wide(&scalar_bytes)
+     }
+ 
+     fn scalar_neg(s: &c2_Scalar) -> c2_Scalar {

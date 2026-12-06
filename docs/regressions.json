@@ -4940,6 +4940,36 @@
         }
       ],
       "notes": "On unchanged d540e70 macOS, both checks fail when run alone (a named secret is restored from the keychain after its private file is removed), and measured login-keychain growth per run was 4 items for the clipsync-core lib, 36 for clipsync-relay --test e2e and 8 for the clipsync-mobile lib; every other test binary added 0. With the fix every test binary adds 0 and the checks pass. Linux has no keychain mirror, so the checks are scoped to macOS and Windows; the Windows failure on old code is inferred from the shared keyring path, not run. The test-isolated-keychain feature is enabled only from [dev-dependencies]; scripts/tests/test_test_keychain_isolation.py verifies that no product dependency graph selects it and, on macOS, that a release-profile build with it fails to compile even with CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true (that variant compiled before build.rs keyed the guard on Cargo's PROFILE; script tests do not run on Windows in CI). F135 is the pairing-only predecessor."
+    },
+    {
+      "id": "F138",
+      "kind": "Dependency",
+      "fixes": [
+        "a9ea667b14be212eb543c356af4ef9f7725b5ce8"
+      ],
+      "description": "RUSTSEC-2026-0620: curve25519-dalek AVX-512 backend scalar multiplication arithmetic bug",
+      "checks": [],
+      "notes": "No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions. The fix also added SPAKE2 and Noise KK known-answer vectors recorded with the v0.2.0 dependencies; they check wire compatibility of the update, not the advisory's defect."
+    },
+    {
+      "id": "F139",
+      "kind": "Dependency",
+      "fixes": [
+        "a9ea667b14be212eb543c356af4ef9f7725b5ce8"
+      ],
+      "description": "RUSTSEC-2026-0626: snow handshake error rollback did not restore the CipherState, allowing unauthenticated DoS and possible encrypted public key leak",
+      "checks": [],
+      "notes": "No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions. The fix also added SPAKE2 and Noise KK known-answer vectors recorded with the v0.2.0 dependencies; they check wire compatibility of the update, not the advisory's defect."
+    },
+    {
+      "id": "F140",
+      "kind": "Dependency",
+      "fixes": [
+        "a9ea667b14be212eb543c356af4ef9f7725b5ce8"
+      ],
+      "description": "RUSTSEC-2026-0592: url Url::origin() stack overflow on nested blob: URLs",
+      "checks": [],
+      "notes": "No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions."
     }
   ]
 }
