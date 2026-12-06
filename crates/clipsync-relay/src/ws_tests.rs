@@ -2353,6 +2353,31 @@ async fn client_error_text_is_logged_quoted_under_its_own_field() {
     );
 }
 
+#[tokio::test]
+async fn undecodable_control_text_is_logged_quoted() {
+    let state = state();
+    let (tx, _rx) = mpsc::channel(1);
+    let flow = handle_message(
+        &state,
+        &tx,
+        &mut None,
+        Message::Text(r#"{"type":"bad_control_log_fixture\nFORGED bad control line"}"#.into()),
+        None,
+        TEST_CLIENT,
+    )
+    .await;
+    assert!(matches!(flow, ControlFlow::Continue(())));
+    let logs = String::from_utf8(product_logs().lock().unwrap().clone()).unwrap();
+    assert!(
+        logs.contains(r#"bad_control_log_fixture\nFORGED bad control line"#),
+        "bad control error lost its escaped text: {logs}"
+    );
+    assert!(
+        !logs.lines().any(|line| line.starts_with("FORGED")),
+        "bad control error text forged a relay log line: {logs}"
+    );
+}
+
 mod liveness {
     //! A member's sockets are routed only while they are alive and closed for
     //! real once they are not: a silent socket times out, stalled sockets cost

@@ -429,7 +429,9 @@ async fn handle_message(
             let parsed = match ControlMessage::decode(&t) {
                 Ok(m) => m,
                 Err(e) => {
-                    warn!(error = %e, "bad control");
+                    // The decode error can repeat client text (an unknown
+                    // `type` value), so log it quoted and escaped.
+                    warn!(error = ?e.to_string(), "bad control");
                     return ControlFlow::Continue(());
                 }
             };
