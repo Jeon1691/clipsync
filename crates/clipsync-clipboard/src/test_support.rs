@@ -40,7 +40,9 @@ impl Scratch {
     pub(crate) fn executable(&self, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = self.file(name, body.as_bytes());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Only this test process runs the fake tool, so it needs no group or
+        // world permissions.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         path
     }
 
