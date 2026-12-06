@@ -62,6 +62,8 @@ class DependencyPatchArchiveTests(unittest.TestCase):
             (PREFIX + "..\\escape", tarfile.REGTYPE, b"x"),
             (PREFIX + ".git/config", tarfile.REGTYPE, b"[core]\n"),
             (PREFIX + "src/.git/hooks/post-checkout", tarfile.REGTYPE, b"x"),
+            (PREFIX + ".GIT/config", tarfile.REGTYPE, b"[core]\n"),
+            (PREFIX + "src/.Git/hooks/post-checkout", tarfile.REGTYPE, b"x"),
             (PREFIX, tarfile.REGTYPE, b"x"),
             (PREFIX + ".", tarfile.REGTYPE, b"x"),
             ("other-1.0.0/src/lib.rs", tarfile.REGTYPE, b"x"),

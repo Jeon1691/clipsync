@@ -16,8 +16,14 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent.parent
 # Path components that must never come from an archive: parent traversal, and
 # Git metadata, which would configure the repository `git apply` runs in and
-# which the comparison below skips.
+# which the comparison below skips. Compared case-insensitively, because macOS
+# and Windows filesystems treat `.GIT` as the same directory as `.git`.
 FORBIDDEN_ARCHIVE_PARTS = {"..", ".git"}
+
+
+def has_forbidden_part(parts):
+    """Whether any path component is forbidden, ignoring case."""
+    return any(part.casefold() in FORBIDDEN_ARCHIVE_PARTS for part in parts)
 
 
 def member_destination(member, prefix, work):
@@ -34,7 +40,7 @@ def member_destination(member, prefix, work):
     name = member.name[len(prefix):]
     relative = PurePosixPath(name)
     if (not name or relative.is_absolute() or "\\" in name
-            or FORBIDDEN_ARCHIVE_PARTS.intersection(relative.parts)):
+            or has_forbidden_part(relative.parts)):
         raise SystemExit(f"Unsafe archive path: {member.name}")
     base = work.resolve()
     destination = (base / name).resolve()
@@ -80,7 +86,7 @@ def main():
             subprocess.run(["git", "init", "-q", str(work)], check=True)
             subprocess.run(["git", "-C", str(work), "apply", str(ROOT / "vendor" / source["patch"])], check=True)
             expected = {str(p.relative_to(work)): p.read_bytes() for p in work.rglob("*")
-                        if p.is_file() and ".git" not in p.relative_to(work).parts}
+                        if p.is_file() and not has_forbidden_part(p.relative_to(work).parts)}
             actual_root = ROOT / "vendor" / source["name"]
             actual = {str(p.relative_to(actual_root)): p.read_bytes() for p in actual_root.rglob("*") if p.is_file()}
             if actual != expected:
