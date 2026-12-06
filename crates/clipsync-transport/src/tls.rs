@@ -37,18 +37,23 @@ pub fn ca_file_path() -> Option<String> {
 fn build() -> Result<ClientConfig, TransportError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let extra = load_extra_cas()?;
+    let builder = ClientConfig::builder();
     if extra.is_empty() {
-        return Ok(ClientConfig::builder()
+        return Ok(builder
             .with_platform_verifier()
+            .map_err(|e| TransportError::Protocol(format!("tls platform verifier: {e}")))?
             .with_no_client_auth());
     }
     info!(
         count = extra.len(),
         "loaded extra TLS roots from {CA_FILE_ENV}"
     );
-    let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(extra)
+    // The verifier checks signatures with the same provider the connection
+    // negotiates with, as `with_platform_verifier` does.
+    let provider = Arc::clone(builder.crypto_provider());
+    let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(extra, provider)
         .map_err(|e| TransportError::Protocol(format!("tls extra roots: {e}")))?;
-    Ok(ClientConfig::builder()
+    Ok(builder
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth())
