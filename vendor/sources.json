@@ -59,6 +59,17 @@
       "patch": "patches/atspi-proxies.patch"
     },
     {
+      "name": "spake2",
+      "version": "0.4.0",
+      "archive_url": "https://static.crates.io/crates/spake2/spake2-0.4.0.crate",
+      "archive_sha256": "c5482afe85a0b6ce956c945401598dbc527593c77ba51d0a87a586938b1b893a",
+      "repository": "https://github.com/RustCrypto/PAKEs",
+      "revision": "3e126d74b692a20d88f6ec62c770ac0c93ab002c",
+      "path_in_repository": "spake2",
+      "license": "MIT OR Apache-2.0",
+      "patch": "patches/spake2.patch"
+    },
+    {
       "name": "uniffi_internal_macros",
       "version": "0.32.2",
       "archive_url": "https://static.crates.io/crates/uniffi_internal_macros/uniffi_internal_macros-0.32.2.crate",
