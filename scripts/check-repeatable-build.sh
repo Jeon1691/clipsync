@@ -146,7 +146,7 @@ while IFS= read -r repeat_artifact; do
   repeat_first="$repeat_root/first/target/release/$repeat_artifact"
   repeat_second="$repeat_root/second/target/release/$repeat_artifact"
   if [[ "$repeat_single" == 1 ]]; then
-    test -f "$repeat_first"
+    [[ -f "$repeat_first" ]]
     (cd "$repeat_root/first/target/release" && sha256sum "$repeat_artifact") >> "$repeat_report/first.sha256"
     # The caller compares independent containers after this one exits. Retain
     # the actual bytes until that comparison can preserve any differing output.

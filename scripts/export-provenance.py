@@ -9,7 +9,6 @@ verification. --check verifies the bundle again and cross-checks an existing exp
 
 import argparse
 import base64
-import binascii
 import hashlib
 import json
 from pathlib import Path
@@ -34,7 +33,7 @@ def unique_object(pairs):
 def load_json(contents):
     try:
         return json.loads(contents, object_pairs_hook=unique_object)
-    except (ValueError, UnicodeError) as error:
+    except ValueError as error:  # UnicodeError and JSONDecodeError are ValueErrors.
         raise ProvenanceError(f"invalid JSON: {error}") from error
 
 
@@ -43,7 +42,7 @@ def decode_base64(value):
         if not isinstance(value, str) or not value:
             raise ValueError("expected a nonempty base64 string")
         return base64.b64decode(value, validate=True)
-    except (ValueError, binascii.Error) as error:
+    except ValueError as error:  # binascii.Error is a ValueError.
         raise ProvenanceError(f"invalid base64: {error}") from error
 
 

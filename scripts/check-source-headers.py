@@ -31,6 +31,16 @@ def sources(root):
             yield path
 
 
+def add_notice(path, content):
+    prefix = "//" if path.suffix in SLASH_COMMENTS else "#"
+    notice = f"{prefix} Copyright the ClipSync contributors.\n{prefix} SPDX-License-Identifier: MIT\n"
+    lines = content.splitlines(keepends=True)
+    # Preserve executable shebangs and Docker's required first-line directive.
+    insertion = 1 if lines and lines[0].startswith(("#!", "# syntax=")) else 0
+    lines.insert(insertion, notice)
+    path.write_text("".join(lines), encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fix", action="store_true")
@@ -51,13 +61,7 @@ def main():
         if "Copyright" in beginning or "SPDX-License-Identifier:" in beginning:
             missing.append(str(path.relative_to(root)) + " (review existing notice)")
             continue
-        prefix = "//" if path.suffix in SLASH_COMMENTS else "#"
-        notice = f"{prefix} Copyright the ClipSync contributors.\n{prefix} SPDX-License-Identifier: MIT\n"
-        lines = content.splitlines(keepends=True)
-        # Preserve executable shebangs and Docker's required first-line directive.
-        insertion = 1 if lines and (lines[0].startswith("#!") or lines[0].startswith("# syntax=")) else 0
-        lines.insert(insertion, notice)
-        path.write_text("".join(lines), encoding="utf-8")
+        add_notice(path, content)
     for name in missing:
         print(f"Missing/review source notice: {name}", file=sys.stderr)
     if missing:
