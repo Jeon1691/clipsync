@@ -322,6 +322,41 @@ async fn hello_checks_version_signature_device_room_and_revocation() {
 }
 
 #[tokio::test]
+async fn repeated_hello_leaves_the_authenticated_route_and_queue_unchanged() {
+    let state = state();
+    let (rid, owner, _, token, _) = room(&state);
+    let (tx, mut rx) = mpsc::channel(32);
+    let mut ctx = None;
+    handle_control(&state, &tx, &mut ctx, hello(&owner, &rid, &token), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        receive(&mut rx).await,
+        ControlMessage::HelloOk { .. }
+    ));
+    let original_route = ctx.as_ref().unwrap().member_conn.as_ref().unwrap().id;
+
+    let mut repeated = hello(&owner, &rid, "");
+    if let ControlMessage::Hello {
+        protocol_version, ..
+    } = &mut repeated
+    {
+        *protocol_version = 0;
+    }
+    assert_eq!(
+        handle_control(&state, &tx, &mut ctx, repeated, None)
+            .await
+            .unwrap_err(),
+        "hello already received"
+    );
+    assert!(state.owns_route(rid.as_str(), owner.as_str(), original_route));
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
 async fn control_messages_require_hello_and_revoke_requires_the_owner() {
     let state = state();
     let (rid, owner, member, owner_token, member_token) = room(&state);
