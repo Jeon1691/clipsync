@@ -54,6 +54,17 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def validate_artifact_subject(statement, artifact, digest):
+    subjects = statement.get("subject")
+    if not isinstance(subjects, list):
+        raise ProvenanceError("expected an artifact subject list")
+    matches = [subject for subject in subjects
+               if isinstance(subject, dict) and subject.get("name") == artifact.name]
+    digests = matches[0].get("digest") if len(matches) == 1 else None
+    if not isinstance(digests, dict) or digests.get("sha256") != digest:
+        raise ProvenanceError("subject name or SHA-256 digest does not match the artifact")
+
+
 def read_envelope(bundle_bytes, artifact, digest):
     bundle = load_json(bundle_bytes)
     envelope = bundle.get("dsseEnvelope") if isinstance(bundle, dict) else None
@@ -73,14 +84,7 @@ def read_envelope(bundle_bytes, artifact, digest):
         raise ProvenanceError("expected an in-toto Statement v1")
     if statement.get("predicateType") != "https://slsa.dev/provenance/v1":
         raise ProvenanceError("expected SLSA provenance v1")
-    subjects = statement.get("subject")
-    if not isinstance(subjects, list):
-        raise ProvenanceError("expected an artifact subject list")
-    matches = [subject for subject in subjects
-               if isinstance(subject, dict) and subject.get("name") == artifact.name]
-    digests = matches[0].get("digest") if len(matches) == 1 else None
-    if not isinstance(digests, dict) or digests.get("sha256") != digest:
-        raise ProvenanceError("subject name or SHA-256 digest does not match the artifact")
+    validate_artifact_subject(statement, artifact, digest)
     return envelope, statement
 
 

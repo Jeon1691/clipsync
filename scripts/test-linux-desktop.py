@@ -15,6 +15,34 @@ import tempfile
 import time
 
 
+def atspi_names(root):
+    names = []
+    def visit(node, depth=0):
+        if depth > 8:
+            return
+        names.append((node.getRoleName(), node.name))
+        for child in node:
+            if child is not None:
+                visit(child, depth + 1)
+    visit(root)
+    return names
+
+
+def wait_for_window(app, log, root):
+    deadline = time.monotonic() + 20
+    names = []
+    while time.monotonic() < deadline:
+        if app.poll() is not None:
+            log.seek(0)
+            raise AssertionError(f"Desktop exited ({app.returncode}): {log.read()}")
+        names = atspi_names(root())
+        labels = {name for _, name in names}
+        if {"CLIPSYNC", "Desktop", "Not paired", "Create room", "Join"}.issubset(labels):
+            return names
+        time.sleep(0.1)
+    raise AssertionError(f"AT-SPI window/button tree unavailable: {names!r}")
+
+
 def main():
     if sys.platform != "linux":
         raise SystemExit("This integration check requires Linux.")
@@ -50,27 +78,7 @@ def main():
         with (Path(fixture) / "app.log").open("w+") as log:
             app = subprocess.Popen([str(binary)], env=env, stdout=log, stderr=log)
             try:
-                deadline = time.monotonic() + 20
-                names = []
-                while time.monotonic() < deadline:
-                    if app.poll() is not None:
-                        log.seek(0)
-                        raise AssertionError(f"Desktop exited ({app.returncode}): {log.read()}")
-                    names = []
-                    def visit(node, depth=0):
-                        if depth > 8:
-                            return
-                        names.append((node.getRoleName(), node.name))
-                        for child in node:
-                            if child is not None:
-                                visit(child, depth + 1)
-                    visit(pyatspi.Registry.getDesktop(0))
-                    labels = {name for _, name in names}
-                    if {"CLIPSYNC", "Desktop", "Not paired", "Create room", "Join"}.issubset(labels):
-                        break
-                    time.sleep(0.1)
-                else:
-                    raise AssertionError(f"AT-SPI window/button tree unavailable: {names!r}")
+                names = wait_for_window(app, log, lambda: pyatspi.Registry.getDesktop(0))
                 windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
                 assert '"ClipSync"' in windows, windows
                 print(json.dumps({"native_title": "ClipSync", "atspi_nodes": names}))
