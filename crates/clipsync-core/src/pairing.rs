@@ -481,7 +481,7 @@ async fn run_pairing<C, F>(
     session_id: PairingSessionId,
     device_a: DeviceId,
     device_b: DeviceId,
-    mut peer_name: Option<String>,
+    peer_name: Option<String>,
     room_id: clipsync_protocol::RoomId,
     our_role: DeviceRole,
     policy: CommitmentPolicy,
@@ -495,260 +495,369 @@ where
     let timeout = tokio::time::sleep(Duration::from_secs(clipsync_protocol::PAIRING_TTL_SECS + 5));
     tokio::pin!(timeout);
 
-    let mut peer_id: Option<DeviceId> = match role {
+    let peer_id = match role {
         PairingRole::A => None,
         PairingRole::B => Some(device_a.clone()),
     };
-    let mut spake_started = false;
-    let mut state: Option<clipsync_crypto::PairingState> = None;
-    let mut keys = None;
-    let mut inbound_spake: Option<Vec<u8>> = None;
-    // Commitment round (see `docs/protocol.md`). The joiner commits to its
-    // SPAKE2 message and reveals it only after the creator's message
-    // arrived; the creator sends its message only once it holds the
-    // commitment, or once it knows there is none.
-    let mut peer_commitment: Option<Vec<u8>> = None;
-    let mut peer_after_commitment = false;
-    let mut protection: Option<SasProtection> = None;
-    let mut our_message: Option<Vec<u8>> = None;
-    let mut revealed = false;
-    let mut commitment_wait: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
-    let mut commitment_wait_over = false;
-    let mut peer_confirm: Option<Vec<u8>> = None;
-    let mut peer_bind: Option<(String, String)> = None;
-    let mut complete: Option<ControlMessage> = None;
-    let mut our_bind_sent = false;
-    let mut confirm_sent = false;
-    let mut confirm = Some(confirm);
-    let mut decision: Option<std::pin::Pin<Box<F>>> = None;
-    let mut sas_confirmed = false;
-
+    let mut progress = PairingProgress::new(peer_id, peer_name, confirm);
+    let input = PairingInput {
+        store,
+        identity,
+        role,
+        password,
+        session_id,
+        device_a,
+        device_b,
+        room_id,
+        our_role,
+        policy,
+    };
     loop {
-        match next_wake(
+        let wake = next_wake(
             timeout.as_mut(),
-            &mut decision,
+            &mut progress.decision,
             &mut conn.incoming,
-            &mut commitment_wait,
+            &mut progress.commitment_wait,
         )
-        .await
-        {
-            Wake::Timeout => return Err(CoreError::Timeout),
-            Wake::CommitmentWaitOver => commitment_wait_over = true,
-            Wake::Decision(verdict) => {
-                if verdict == SasDecision::Rejected {
-                    // Nothing has been sent to the peer or stored yet. Tell a
-                    // peer that may already have confirmed, then abort.
-                    let _ = conn
-                        .send_control(ControlMessage::KeyConfirm {
-                            pairing_session_id: session_id.clone(),
-                            mac: SAS_ABORT_NOTICE_MAC.into(),
-                        })
-                        .await;
-                    let _ = conn
-                        .send_control(ControlMessage::Error {
-                            code: SAS_REJECTED_CODE.into(),
-                            message: "verification code rejected".into(),
-                        })
-                        .await;
-                    conn.close().await;
-                    // Keep the receiver alive until the transport has sent
-                    // both frames and closed (`recv` then yields `None`).
-                    let _ = tokio::time::timeout(SAS_REJECT_FLUSH, async {
-                        while conn.incoming.recv().await.is_some() {}
-                    })
-                    .await;
-                    return Err(CoreError::Pairing(
-                        "verification code rejected; nothing was stored".into(),
-                    ));
-                }
-                sas_confirmed = true;
-            }
-            Wake::Frame(incoming) => {
-                let Some(incoming) = incoming else {
-                    return Err(CoreError::Pairing("relay closed during pairing".into()));
-                };
-                match *incoming {
-                    Incoming::Control(ControlMessage::HelloOk { .. }) => {}
-                    Incoming::Control(ControlMessage::PeerJoined { device }) => {
-                        match &peer_id {
-                            // The creator learns the joiner here, and SPAKE2
-                            // starts right after: pin the identity and name
-                            // now. A relay running both SPAKE2 sessions may
-                            // already know the joiner's code and pick a name
-                            // that spells it; the quoted, labelled,
-                            // width-bounded name line is what keeps that from
-                            // passing for the code line.
-                            None => {
-                                check_relay_ids(&room_id, Some(&device.device_id))?;
-                                peer_id = Some(device.device_id);
-                                peer_name = Some(device.device_name);
-                            }
-                            // A repeated announcement changes nothing: the
-                            // honest relay re-sends it when a pairing
-                            // connection re-registers.
-                            Some(pinned)
-                                if *pinned == device.device_id
-                                    && peer_name.as_deref()
-                                        == Some(device.device_name.as_str()) => {}
-                            // A relay running both SPAKE2 sessions knows both
-                            // codes by now and could pick a name that forges
-                            // a code line. The honest relay never changes the
-                            // announced device.
-                            Some(_) => {
-                                let _ = conn
-                                    .send_control(ControlMessage::Error {
-                                        code: "pairing_failed".into(),
-                                        message: "peer identity changed during pairing".into(),
-                                    })
-                                    .await;
-                                conn.close().await;
-                                return Err(CoreError::Pairing(
-                                    "the relay changed the other device's identity during pairing; nothing was stored".into(),
-                                ));
-                            }
-                        }
-                    }
-                    Incoming::Control(ControlMessage::Spake2Commit { commitment, .. }) => {
-                        // Only a commitment that arrives before the creator's
-                        // own message can bind the joiner; a late or repeated
-                        // one changes nothing, and the joiner never gets one.
-                        if role == PairingRole::A && !spake_started && peer_commitment.is_none() {
-                            peer_commitment = Some(b64_decode(&commitment)?);
-                        }
-                    }
-                    Incoming::Control(ControlMessage::Spake2Msg {
-                        message,
-                        after_commitment,
-                        ..
-                    }) => {
-                        inbound_spake = Some(b64_decode(&message)?);
-                        peer_after_commitment = after_commitment;
-                    }
-                    Incoming::Control(ControlMessage::KeyConfirm { mac, .. }) => {
-                        if peer_confirm.is_some() {
-                            // The peer's user rejected the SAS (see
-                            // `SAS_ABORT_NOTICE_MAC`); nothing is stored here
-                            // before our commit, which needs its binding.
-                            return Err(CoreError::Pairing(
-                                "the other device rejected the verification code; nothing was stored".into(),
-                            ));
-                        }
-                        peer_confirm = Some(b64_decode(&mac)?);
-                    }
-                    Incoming::Control(ControlMessage::DeviceBind {
-                        nonce, ciphertext, ..
-                    }) => {
-                        peer_bind = Some((nonce, ciphertext));
-                    }
-                    Incoming::Control(msg @ ControlMessage::PairingComplete { .. }) => {
-                        complete = Some(msg);
-                    }
-                    Incoming::Control(ControlMessage::Error { code, message }) => {
-                        let (code, message) = (relay_text(&code), relay_text(&message));
-                        if our_bind_sent {
-                            // The relay drops the session when the other device
-                            // rejects, so our binding is refused afterwards.
-                            return Err(CoreError::Pairing(format!(
-                                "the other device rejected the verification code or the pairing expired; nothing was stored ({code}: {message})"
-                            )));
-                        }
-                        return Err(CoreError::Pairing(format!("{code}: {message}")));
-                    }
-                    Incoming::Pong | Incoming::Binary(_) => {}
-                    Incoming::Control(_) => {}
-                }
-            }
-        }
-
-        if role == PairingRole::A && peer_id.is_none() {
+        .await;
+        // Advance exactly one wake at a time. Keep confirmation and binding
+        // before persistence; no phase runs in a separate task.
+        progress.apply_wake(wake, &input, &mut conn).await?;
+        if !progress.prepare_creator(&input, &mut conn).await? {
             continue;
         }
+        progress.start_spake(&input, &mut conn).await?;
+        progress.reveal_joiner(&input, &mut conn).await?;
+        progress.derive_keys(&input, &mut conn).await?;
+        progress.verify_and_bind(&input, &mut conn).await?;
+        if progress.persist_if_complete(&input, &mut conn).await? {
+            return Ok(());
+        }
+    }
+}
 
-        if role == PairingRole::A && !spake_started {
+struct PairingInput<'a> {
+    store: &'a LocalStore,
+    identity: &'a DeviceIdentity,
+    role: PairingRole,
+    password: &'a str,
+    session_id: PairingSessionId,
+    device_a: DeviceId,
+    device_b: DeviceId,
+    room_id: clipsync_protocol::RoomId,
+    our_role: DeviceRole,
+    policy: CommitmentPolicy,
+}
+
+struct PairingProgress<C, F> {
+    peer_id: Option<DeviceId>,
+    peer_name: Option<String>,
+    spake_started: bool,
+    state: Option<clipsync_crypto::PairingState>,
+    keys: Option<clipsync_crypto::PairingKeys>,
+    inbound_spake: Option<Vec<u8>>,
+    peer_commitment: Option<Vec<u8>>,
+    peer_after_commitment: bool,
+    protection: Option<SasProtection>,
+    our_message: Option<Vec<u8>>,
+    revealed: bool,
+    commitment_wait: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    commitment_wait_over: bool,
+    peer_confirm: Option<Vec<u8>>,
+    peer_bind: Option<(String, String)>,
+    complete: Option<ControlMessage>,
+    our_bind_sent: bool,
+    confirm_sent: bool,
+    confirm: Option<C>,
+    decision: Option<std::pin::Pin<Box<F>>>,
+    sas_confirmed: bool,
+}
+
+impl<C, F> PairingProgress<C, F> {
+    fn new(peer_id: Option<DeviceId>, peer_name: Option<String>, confirm: C) -> Self {
+        Self {
+            peer_id,
+            peer_name,
+            spake_started: false,
+            state: None,
+            keys: None,
+            inbound_spake: None,
+            peer_commitment: None,
+            peer_after_commitment: false,
+            protection: None,
+            our_message: None,
+            revealed: false,
+            commitment_wait: None,
+            commitment_wait_over: false,
+            peer_confirm: None,
+            peer_bind: None,
+            complete: None,
+            our_bind_sent: false,
+            confirm_sent: false,
+            confirm: Some(confirm),
+            decision: None,
+            sas_confirmed: false,
+        }
+    }
+}
+
+impl<C, F> PairingProgress<C, F>
+where
+    C: FnOnce(SasCheck) -> F + Send,
+    F: Future<Output = SasDecision> + Send,
+{
+    async fn apply_wake(
+        &mut self,
+        wake: Wake,
+        input: &PairingInput<'_>,
+        conn: &mut RelayConnection,
+    ) -> Result<(), CoreError> {
+        match wake {
+            Wake::Timeout => return Err(CoreError::Timeout),
+            Wake::CommitmentWaitOver => self.commitment_wait_over = true,
+            Wake::Decision(SasDecision::Rejected) => {
+                return Err(reject_sas(conn, &input.session_id).await);
+            }
+            Wake::Decision(_) => self.sas_confirmed = true,
+            Wake::Frame(Some(incoming)) => self.handle_frame(*incoming, input, conn).await?,
+            Wake::Frame(None) => {
+                return Err(CoreError::Pairing("relay closed during pairing".into()))
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_frame(
+        &mut self,
+        incoming: Incoming,
+        input: &PairingInput<'_>,
+        conn: &mut RelayConnection,
+    ) -> Result<(), CoreError> {
+        match incoming {
+            Incoming::Control(ControlMessage::HelloOk { .. }) => {}
+            Incoming::Control(ControlMessage::PeerJoined { device }) => {
+                self.pin_peer(device, &input.room_id, conn).await?;
+            }
+            Incoming::Control(ControlMessage::Spake2Commit { commitment, .. }) => {
+                // Only a commitment that arrives before the creator's
+                // own message can bind the joiner; a late or repeated
+                // one changes nothing, and the joiner never gets one.
+                if input.role == PairingRole::A
+                    && !self.spake_started
+                    && self.peer_commitment.is_none()
+                {
+                    self.peer_commitment = Some(b64_decode(&commitment)?);
+                }
+            }
+            Incoming::Control(ControlMessage::Spake2Msg {
+                message,
+                after_commitment,
+                ..
+            }) => {
+                self.inbound_spake = Some(b64_decode(&message)?);
+                self.peer_after_commitment = after_commitment;
+            }
+            Incoming::Control(ControlMessage::KeyConfirm { mac, .. }) => {
+                if self.peer_confirm.is_some() {
+                    // The peer's user rejected the SAS (see
+                    // `SAS_ABORT_NOTICE_MAC`); nothing is stored here
+                    // before our commit, which needs its binding.
+                    return Err(CoreError::Pairing(
+                        "the other device rejected the verification code; nothing was stored"
+                            .into(),
+                    ));
+                }
+                self.peer_confirm = Some(b64_decode(&mac)?);
+            }
+            Incoming::Control(ControlMessage::DeviceBind {
+                nonce, ciphertext, ..
+            }) => {
+                self.peer_bind = Some((nonce, ciphertext));
+            }
+            Incoming::Control(msg @ ControlMessage::PairingComplete { .. }) => {
+                self.complete = Some(msg);
+            }
+            Incoming::Control(ControlMessage::Error { code, message }) => {
+                let (code, message) = (relay_text(&code), relay_text(&message));
+                if self.our_bind_sent {
+                    // The relay drops the session when the other device
+                    // rejects, so our binding is refused afterwards.
+                    return Err(CoreError::Pairing(format!(
+                        "the other device rejected the verification code or the pairing expired; nothing was stored ({code}: {message})"
+                    )));
+                }
+                return Err(CoreError::Pairing(format!("{code}: {message}")));
+            }
+            Incoming::Pong | Incoming::Binary(_) => {}
+            Incoming::Control(_) => {}
+        }
+        Ok(())
+    }
+
+    async fn pin_peer(
+        &mut self,
+        device: clipsync_protocol::PeerInfo,
+        room_id: &clipsync_protocol::RoomId,
+        conn: &mut RelayConnection,
+    ) -> Result<(), CoreError> {
+        match &self.peer_id {
+            // The creator learns the joiner here, and SPAKE2
+            // starts right after: pin the identity and name
+            // now. A relay running both SPAKE2 sessions may
+            // already know the joiner's code and pick a name
+            // that spells it; the quoted, labelled,
+            // width-bounded name line is what keeps that from
+            // passing for the code line.
+            None => {
+                check_relay_ids(room_id, Some(&device.device_id))?;
+                self.peer_id = Some(device.device_id);
+                self.peer_name = Some(device.device_name);
+            }
+            // A repeated announcement changes nothing: the
+            // honest relay re-sends it when a pairing
+            // connection re-registers.
+            Some(pinned)
+                if *pinned == device.device_id
+                    && self.peer_name.as_deref() == Some(device.device_name.as_str()) => {}
+            // A relay running both SPAKE2 sessions knows both
+            // codes by now and could pick a name that forges
+            // a code line. The honest relay never changes the
+            // announced device.
+            Some(_) => {
+                let _ = conn
+                    .send_control(ControlMessage::Error {
+                        code: "pairing_failed".into(),
+                        message: "peer identity changed during pairing".into(),
+                    })
+                    .await;
+                conn.close().await;
+                return Err(CoreError::Pairing(
+                    "the relay changed the other device's identity during pairing; nothing was stored".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn prepare_creator(
+        &mut self,
+        input: &PairingInput<'_>,
+        conn: &mut RelayConnection,
+    ) -> Result<bool, CoreError> {
+        if input.role == PairingRole::A && self.peer_id.is_none() {
+            return Ok(false);
+        }
+
+        if input.role == PairingRole::A && !self.spake_started {
             // Wait for the joiner's commitment. An older joiner sends its
             // SPAKE2 message instead; an older relay drops the commitment,
             // which `COMMITMENT_WAIT` bounds.
-            let decided = if peer_commitment.is_some() {
+            let decided = if self.peer_commitment.is_some() {
                 SasProtection::Committed
-            } else if inbound_spake.is_some() || commitment_wait_over {
+            } else if self.inbound_spake.is_some() || self.commitment_wait_over {
                 SasProtection::Uncommitted
             } else {
-                if commitment_wait.is_none() {
-                    commitment_wait = Some(Box::pin(tokio::time::sleep(COMMITMENT_WAIT)));
+                if self.commitment_wait.is_none() {
+                    self.commitment_wait = Some(Box::pin(tokio::time::sleep(COMMITMENT_WAIT)));
                 }
-                continue;
+                return Ok(false);
             };
-            commitment_wait = None;
-            if decided == SasProtection::Uncommitted && policy == CommitmentPolicy::Require {
-                return Err(refuse_uncommitted(&mut conn).await);
+            self.commitment_wait = None;
+            if decided == SasProtection::Uncommitted && input.policy == CommitmentPolicy::Require {
+                return Err(refuse_uncommitted(conn).await);
             }
-            protection = Some(decided);
+            self.protection = Some(decided);
         }
+        Ok(true)
+    }
 
-        if !spake_started {
-            let (id_a, id_b) = match role {
+    async fn start_spake(
+        &mut self,
+        input: &PairingInput<'_>,
+        conn: &mut RelayConnection,
+    ) -> Result<(), CoreError> {
+        if !self.spake_started {
+            let (id_a, id_b) = match input.role {
                 PairingRole::A => (
-                    identity.device_id.clone(),
-                    peer_id
-                        .clone()
-                        .ok_or_else(|| CoreError::Pairing("missing joiner identity".into()))?,
+                    input.identity.device_id.clone(),
+                    self.peer_id.clone().ok_or_else(|| {
+                        CoreError::Pairing("missing joiner input.identity".into())
+                    })?,
                 ),
-                PairingRole::B => (device_a.clone(), device_b.clone()),
+                PairingRole::B => (input.device_a.clone(), input.device_b.clone()),
             };
-            let st = match role {
-                PairingRole::A => start_pairing_a(password, session_id.clone(), id_a, id_b)?,
-                PairingRole::B => start_pairing_b(password, session_id.clone(), id_a, id_b)?,
+            let st = match input.role {
+                PairingRole::A => {
+                    start_pairing_a(input.password, input.session_id.clone(), id_a, id_b)?
+                }
+                PairingRole::B => {
+                    start_pairing_b(input.password, input.session_id.clone(), id_a, id_b)?
+                }
             };
-            match role {
+            match input.role {
                 PairingRole::A => {
                     conn.send_control(ControlMessage::Spake2Msg {
-                        pairing_session_id: session_id.clone(),
+                        pairing_session_id: input.session_id.clone(),
                         message: b64_encode(&st.outbound),
-                        after_commitment: protection == Some(SasProtection::Committed),
+                        after_commitment: self.protection == Some(SasProtection::Committed),
                     })
                     .await?;
                 }
                 // The joiner commits first and keeps its message back.
                 PairingRole::B => {
                     conn.send_control(ControlMessage::Spake2Commit {
-                        pairing_session_id: session_id.clone(),
+                        pairing_session_id: input.session_id.clone(),
                         commitment: b64_encode(&spake2_commitment(&st)?),
                     })
                     .await?;
-                    our_message = Some(st.outbound.clone());
+                    self.our_message = Some(st.outbound.clone());
                 }
             }
-            state = Some(st);
-            spake_started = true;
+            self.state = Some(st);
+            self.spake_started = true;
         }
+        Ok(())
+    }
 
+    async fn reveal_joiner(
+        &mut self,
+        input: &PairingInput<'_>,
+        conn: &mut RelayConnection,
+    ) -> Result<(), CoreError> {
         // The joiner reveals its message only after the creator's arrived,
         // so a relay has to fix what it sends us before it learns it.
-        if role == PairingRole::B && !revealed && inbound_spake.is_some() {
-            let decided = if peer_after_commitment {
+        if input.role == PairingRole::B && !self.revealed && self.inbound_spake.is_some() {
+            let decided = if self.peer_after_commitment {
                 SasProtection::Committed
             } else {
                 SasProtection::Uncommitted
             };
-            if decided == SasProtection::Uncommitted && policy == CommitmentPolicy::Require {
-                return Err(refuse_uncommitted(&mut conn).await);
+            if decided == SasProtection::Uncommitted && input.policy == CommitmentPolicy::Require {
+                return Err(refuse_uncommitted(conn).await);
             }
-            protection = Some(decided);
+            self.protection = Some(decided);
             conn.send_control(ControlMessage::Spake2Msg {
-                pairing_session_id: session_id.clone(),
-                message: b64_encode(our_message.as_deref().unwrap_or_default()),
+                pairing_session_id: input.session_id.clone(),
+                message: b64_encode(self.our_message.as_deref().unwrap_or_default()),
                 after_commitment: false,
             })
             .await?;
-            revealed = true;
+            self.revealed = true;
         }
+        Ok(())
+    }
 
-        if keys.is_none() && inbound_spake.is_some() {
-            if let (Some(st), Some(inbound)) = (state.take(), inbound_spake.clone()) {
-                if let (PairingRole::A, Some(committed)) = (role, &peer_commitment) {
+    async fn derive_keys(
+        &mut self,
+        input: &PairingInput<'_>,
+        conn: &mut RelayConnection,
+    ) -> Result<(), CoreError> {
+        if self.keys.is_none() && self.inbound_spake.is_some() {
+            if let (Some(st), Some(inbound)) = (self.state.take(), self.inbound_spake.clone()) {
+                if let (PairingRole::A, Some(committed)) = (input.role, &self.peer_commitment) {
                     if verify_spake2_commitment(&st, committed, &inbound).is_err() {
                         abort_pairing(
-                            &mut conn,
+                            conn,
                             COMMITMENT_MISMATCH_CODE,
                             "SPAKE2 message does not open its commitment",
                         )
@@ -759,7 +868,7 @@ where
                     }
                 }
                 match finish_pairing(st, &inbound) {
-                    Ok(k) => keys = Some(k),
+                    Ok(k) => self.keys = Some(k),
                     Err(e) => {
                         let _ = conn
                             .send_control(ControlMessage::Error {
@@ -772,18 +881,25 @@ where
                 }
             }
         }
+        Ok(())
+    }
 
-        if let Some(k) = &keys {
-            if !confirm_sent {
+    async fn verify_and_bind(
+        &mut self,
+        input: &PairingInput<'_>,
+        conn: &mut RelayConnection,
+    ) -> Result<(), CoreError> {
+        if let Some(k) = &self.keys {
+            if !self.confirm_sent {
                 conn.send_control(ControlMessage::KeyConfirm {
-                    pairing_session_id: session_id.clone(),
-                    mac: b64_encode(&confirm_mac(k, role)),
+                    pairing_session_id: input.session_id.clone(),
+                    mac: b64_encode(&confirm_mac(k, input.role)),
                 })
                 .await?;
-                confirm_sent = true;
+                self.confirm_sent = true;
             }
-            if let Some(mac) = &peer_confirm {
-                let peer_role = match role {
+            if let Some(mac) = &self.peer_confirm {
+                let peer_role = match input.role {
                     PairingRole::A => PairingRole::B,
                     PairingRole::B => PairingRole::A,
                 };
@@ -796,60 +912,69 @@ where
                         .await;
                     return Err(CoreError::Pairing(e.to_string()));
                 }
-                if let Some(ask) = confirm.take() {
-                    let protection = protection
+                if let Some(ask) = self.confirm.take() {
+                    let protection = self
+                        .protection
                         .ok_or_else(|| CoreError::Pairing("missing SAS protection mode".into()))?;
                     let check = SasCheck {
                         sas: short_authentication_string(k, protection),
-                        peer_device_id: peer_id
+                        peer_device_id: self
+                            .peer_id
                             .clone()
                             .ok_or_else(|| CoreError::Pairing("missing peer identity".into()))?,
                         // Shown next to the SAS: make relay escapes inert.
                         peer_device_name: sanitize_untrusted(
-                            peer_name.as_deref().unwrap_or_default(),
+                            self.peer_name.as_deref().unwrap_or_default(),
                             MAX_PEER_NAME_COLUMNS,
                         ),
                         protection,
                     };
-                    decision = Some(Box::pin(ask(check)));
+                    self.decision = Some(Box::pin(ask(check)));
                 }
-                if sas_confirmed && !our_bind_sent {
+                if self.sas_confirmed && !self.our_bind_sent {
                     let epoch_key = initial_epoch_key(&k.room_root_key)?;
                     let plain = BindPlain {
-                        device_id: identity.device_id.clone(),
-                        static_public: hex::encode(identity.public_bytes()),
+                        device_id: input.identity.device_id.clone(),
+                        static_public: hex::encode(input.identity.public_bytes()),
                         device_name: device_name(),
                         os: current_os().into(),
-                        fingerprint: identity.fingerprint(),
+                        fingerprint: input.identity.fingerprint(),
                         epoch: 1,
                         epoch_key: hex::encode(epoch_key),
-                        role: our_role,
+                        role: input.our_role,
                     };
                     let pt = serde_json::to_vec(&plain)?;
-                    let nonce = device_bind_nonce(&k.pairing_wrap_key, role)?;
+                    let nonce = device_bind_nonce(&k.pairing_wrap_key, input.role)?;
                     let ct = seal(
                         &k.pairing_wrap_key,
                         &nonce,
-                        session_id.as_str().as_bytes(),
+                        input.session_id.as_str().as_bytes(),
                         &pt,
                     )?;
                     conn.send_control(ControlMessage::DeviceBind {
-                        pairing_session_id: session_id.clone(),
+                        pairing_session_id: input.session_id.clone(),
                         nonce: hex::encode(nonce),
                         ciphertext: hex::encode(ct),
                     })
                     .await?;
-                    our_bind_sent = true;
+                    self.our_bind_sent = true;
                 }
             }
         }
+        Ok(())
+    }
 
+    async fn persist_if_complete(
+        &mut self,
+        input: &PairingInput<'_>,
+        conn: &mut RelayConnection,
+    ) -> Result<bool, CoreError> {
         // Commit only after the local user confirmed the SAS and our binding
         // went out; until then a peer binding just waits in `peer_bind`.
-        if !our_bind_sent {
-            continue;
+        if !self.our_bind_sent {
+            return Ok(false);
         }
-        if let (Some(k), Some((nonce_hex, ct_hex))) = (&keys, peer_bind.clone()) {
+        if let (Some(k), Some((nonce_hex, ct_hex))) = (&self.keys, self.peer_bind.clone()) {
             let nonce_bytes =
                 hex::decode(&nonce_hex).map_err(|e| CoreError::Pairing(e.to_string()))?;
             if nonce_bytes.len() != 12 {
@@ -861,17 +986,17 @@ where
             let pt = open(
                 &k.pairing_wrap_key,
                 &nonce,
-                session_id.as_str().as_bytes(),
+                input.session_id.as_str().as_bytes(),
                 &ct,
             )?;
             let bind: BindPlain = serde_json::from_slice(&pt)?;
-            let key_room = room_id.clone();
+            let key_room = input.room_id.clone();
             if let Some(ControlMessage::PairingComplete {
                 room_id,
                 epoch,
                 device_token,
                 role,
-            }) = complete.clone()
+            }) = self.complete.clone()
             {
                 // The keys are stored under the room this pairing announced;
                 // a different room in the completion would be printed and
@@ -895,7 +1020,7 @@ where
                     device_token,
                     peers: vec![peer],
                 };
-                let room_store = store.clone();
+                let room_store = input.store.clone();
                 // Keep the keys' ZeroizeOnDrop ownership in the blocking worker.
                 // Filesystem durability and platform keychains must not stall
                 // the runtime that services the pairing socket and watchdog.
@@ -923,10 +1048,36 @@ where
                 })??;
                 info!(room = %room_id, "pairing complete");
                 conn.close().await;
-                return Ok(());
+                return Ok(true);
             }
         }
+        Ok(false)
     }
+}
+
+async fn reject_sas(conn: &mut RelayConnection, session_id: &PairingSessionId) -> CoreError {
+    // Nothing has been sent to the peer or stored yet. Tell a
+    // peer that may already have confirmed, then abort.
+    let _ = conn
+        .send_control(ControlMessage::KeyConfirm {
+            pairing_session_id: session_id.clone(),
+            mac: SAS_ABORT_NOTICE_MAC.into(),
+        })
+        .await;
+    let _ = conn
+        .send_control(ControlMessage::Error {
+            code: SAS_REJECTED_CODE.into(),
+            message: "verification code rejected".into(),
+        })
+        .await;
+    conn.close().await;
+    // Keep the receiver alive until the transport has sent
+    // both frames and closed (`recv` then yields `None`).
+    let _ = tokio::time::timeout(SAS_REJECT_FLUSH, async {
+        while conn.incoming.recv().await.is_some() {}
+    })
+    .await;
+    CoreError::Pairing("verification code rejected; nothing was stored".into())
 }
 
 /// What ended one wait of the pairing loop in [`run_pairing`].
