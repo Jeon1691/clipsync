@@ -39,7 +39,7 @@ dashmap = "6"
 directories = "6"
 # Keep both graphics backends and native accessibility. Select the existing
 # Crossfont title renderer below instead of winit's default ab_glyph renderer.
-eframe = { version = "0.37", default-features = false, features = [
+eframe = { version = "0.38", default-features = false, features = [
     "accesskit", "clipboard", "default_fonts", "glow", "links",
     "wayland", "web_screen_reader", "wgpu", "x11",
 ] }
