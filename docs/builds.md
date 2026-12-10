@@ -55,7 +55,10 @@ well as the Cargo lockfile, addressing the earlier check's moving apt repository
 Snapshot metadata expiry is disabled deliberately; Debian archive signature and
 package checksum verification remain enabled.
 
-To reproduce a chosen committed checkout on a Docker host:
+To reproduce a chosen committed checkout, use Docker as a non-root host user.
+Both build containers run with that caller’s numeric UID and GID, no Linux
+capabilities, and a private writable build directory; report files are owned by
+the caller without a privileged ownership change.
 
 ```sh
 git checkout --detach <source-commit>
