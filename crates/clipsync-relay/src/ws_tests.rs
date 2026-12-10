@@ -10,6 +10,24 @@ use clipsync_protocol::{
     TransferId,
 };
 
+/// Build a real encrypted payload without giving the relay a decryption key.
+fn test_text_envelope(routing: RoutingHeader) -> ControlMessage {
+    let epoch_key = clipsync_crypto::random_epoch_key();
+    let key = clipsync_crypto::derive_content_key(&epoch_key, routing.transfer_id.as_str())
+        .expect("fixture transfer key");
+    let nonce = clipsync_crypto::derive_nonce(&key, 0).expect("fixture text nonce");
+    let aad = clipsync_protocol::envelope_aad(&routing, clipsync_protocol::EnvelopeFrame::Text)
+        .expect("fixture text envelope AAD");
+    let ciphertext =
+        clipsync_crypto::seal(&key, &nonce, &aad, b"relay test payload").expect("fixture seal");
+
+    ControlMessage::TextEnvelope {
+        routing,
+        nonce: hex::encode(nonce),
+        ciphertext: hex::encode(ciphertext),
+    }
+}
+
 #[tokio::test]
 async fn regression_f98_stale_room_socket_close_does_not_announce_live_replacement_left() {
     use tokio_tungstenite::tungstenite::Message as ClientMessage;
@@ -450,10 +468,13 @@ async fn text_queues_offline_but_binary_requires_an_online_peer() {
         item_kind: ItemKind::Text,
         seq: 1,
     };
-    let envelope = ControlMessage::TextEnvelope {
-        routing: routing.clone(),
-        nonce: "opaque-nonce".into(),
-        ciphertext: "opaque-ciphertext".into(),
+    let envelope = test_text_envelope(routing.clone());
+    let ControlMessage::TextEnvelope {
+        ciphertext: expected_ciphertext,
+        ..
+    } = &envelope
+    else {
+        unreachable!("test helper always returns a text envelope")
     };
     handle_control(&state, &tx, &mut ctx, envelope.clone(), None)
         .await
@@ -470,7 +491,7 @@ async fn text_queues_offline_but_binary_requires_an_online_peer() {
             .take_queue(rid.as_str(), member.as_str())
             .unwrap()
             .ciphertext,
-        "opaque-ciphertext"
+        expected_ciphertext.as_str()
     );
     let manifest = ControlMessage::Manifest {
         routing: routing.clone(),
@@ -542,19 +563,9 @@ async fn text_queues_offline_but_binary_requires_an_online_peer() {
     let mut wrong_kind = routing;
     wrong_kind.item_kind = ItemKind::Image;
     assert_eq!(
-        handle_control(
-            &state,
-            &tx,
-            &mut ctx,
-            ControlMessage::TextEnvelope {
-                routing: wrong_kind,
-                nonce: "x".into(),
-                ciphertext: "y".into()
-            },
-            None
-        )
-        .await
-        .unwrap_err(),
+        handle_control(&state, &tx, &mut ctx, test_text_envelope(wrong_kind), None)
+            .await
+            .unwrap_err(),
         "text envelope item_kind mismatch"
     );
 }
@@ -584,19 +595,9 @@ async fn missing_peers_and_pairing_abort_report_explicit_control_outcomes() {
         seq: 1,
     };
     let message_id = routing.message_id.clone();
-    handle_control(
-        &state,
-        &tx,
-        &mut ctx,
-        ControlMessage::TextEnvelope {
-            routing,
-            nonce: "opaque".into(),
-            ciphertext: "opaque".into(),
-        },
-        None,
-    )
-    .await
-    .unwrap();
+    handle_control(&state, &tx, &mut ctx, test_text_envelope(routing), None)
+        .await
+        .unwrap();
     assert!(
         matches!(receive(&mut rx).await, ControlMessage::Ack { message_id: id, status: AckStatus::PeerOffline, .. } if id == message_id)
     );
@@ -1541,11 +1542,7 @@ async fn text_for_an_offline_peer_is_acked_peer_offline_when_the_queue_is_full()
             other
         ));
     }
-    let envelope = ControlMessage::TextEnvelope {
-        routing,
-        nonce: "opaque-nonce".into(),
-        ciphertext: "opaque-ciphertext".into(),
-    };
+    let envelope = test_text_envelope(routing);
     handle_control(&state, &tx, &mut ctx, envelope, None)
         .await
         .unwrap();
@@ -1792,11 +1789,7 @@ async fn regression_a_client_with_many_rooms_gets_only_its_share_of_the_offline_
             item_kind: ItemKind::Text,
             seq: 1,
         };
-        let envelope = ControlMessage::TextEnvelope {
-            routing,
-            nonce: "opaque-nonce".into(),
-            ciphertext: "opaque-ciphertext".into(),
-        };
+        let envelope = test_text_envelope(routing);
         handle_control(&state, &tx, &mut ctx, envelope, None)
             .await
             .unwrap();
@@ -2786,11 +2779,7 @@ async fn webhook_events_stamp_ts_in_the_pinned_utc_offset_spelling() {
         item_kind: ItemKind::Text,
         seq: 1,
     };
-    let text = ControlMessage::TextEnvelope {
-        routing,
-        nonce: "opaque-nonce".into(),
-        ciphertext: "opaque-ciphertext".into(),
-    };
+    let text = test_text_envelope(routing);
     handle_control(&state, &tx, &mut ctx, text, None)
         .await
         .unwrap();
