@@ -1258,7 +1258,7 @@ pub(crate) fn sas_comparison() -> (SasPeerConfirm, SasPeerConfirm) {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use clipsync_crypto::{derive_nonce, PairingKeys, SPAKE2_COMMITMENT_LEN};
+    use clipsync_crypto::{derive_nonce, PairingKeys, PairingState, SPAKE2_COMMITMENT_LEN};
 
     /// Real-clock budget for a scripted relay that answers immediately.
     const SCRIPT_DEADLINE: Duration = Duration::from_secs(8);
@@ -1447,6 +1447,83 @@ mod tests {
         .await
     }
 
+    async fn send_joiner_opening(
+        socket: &mut axum::extract::ws::WebSocket,
+        wire: JoinerWire,
+        sid: &PairingSessionId,
+        peer: &DeviceId,
+        state: &PairingState,
+        reveal: &ControlMessage,
+    ) {
+        use crate::test_relay::{receive, send};
+
+        if wire == JoinerWire::CommitsLate {
+            assert!(
+                tokio::time::timeout(EARLY_FRAME_PROBE, receive(socket))
+                    .await
+                    .is_err(),
+                "the creator sent a frame before it held the joiner's commitment"
+            );
+        }
+        match wire {
+            JoinerWire::Legacy => send(socket, reveal.clone()).await,
+            JoinerWire::BehindOldRelay => {}
+            _ => {
+                let committed = if wire == JoinerWire::WrongOpening {
+                    let other = start_pairing_b(
+                        &TEST_CODE,
+                        sid.clone(),
+                        state.device_a.clone(),
+                        peer.clone(),
+                    )
+                    .unwrap();
+                    commitment_for(state, &other.outbound)
+                } else {
+                    spake2_commitment(state).unwrap()
+                };
+                send(
+                    socket,
+                    ControlMessage::Spake2Commit {
+                        pairing_session_id: sid.clone(),
+                        commitment: b64_encode(&committed),
+                    },
+                )
+                .await;
+            }
+        }
+    }
+
+    async fn receive_after_joiner_confirm(
+        socket: &mut axum::extract::ws::WebSocket,
+    ) -> Vec<ControlMessage> {
+        use crate::test_relay::send;
+
+        // No receive deadline here: the timeout test pauses the clock
+        // while the client waits for an answer that never comes.
+        let mut after_confirm = Vec::new();
+        while let Some(Ok(frame)) = socket.recv().await {
+            let axum::extract::ws::Message::Text(text) = frame else {
+                continue;
+            };
+            match ControlMessage::decode(&text).unwrap() {
+                ControlMessage::Ping { ts } => {
+                    send(socket, ControlMessage::Pong { ts }).await;
+                }
+                message => {
+                    let last = matches!(
+                        message,
+                        ControlMessage::DeviceBind { .. } | ControlMessage::Error { .. }
+                    );
+                    after_confirm.push(message);
+                    if last {
+                        break;
+                    }
+                }
+            }
+        }
+        after_confirm
+    }
+
     /// Scripted relay plus honest joiner (role B) sharing [`TEST_CODE`],
     /// whose SPAKE2 message travels as `wire` says. It checks that the client
     /// acknowledges a commitment exactly when it received one, reports the
@@ -1493,40 +1570,7 @@ mod tests {
                     message: b64_encode(&state.outbound),
                     after_commitment: false,
                 };
-                if wire == JoinerWire::CommitsLate {
-                    assert!(
-                        tokio::time::timeout(EARLY_FRAME_PROBE, receive(&mut socket))
-                            .await
-                            .is_err(),
-                        "the creator sent a frame before it held the joiner's commitment"
-                    );
-                }
-                match wire {
-                    JoinerWire::Legacy => send(&mut socket, reveal.clone()).await,
-                    JoinerWire::BehindOldRelay => {}
-                    _ => {
-                        let committed = if wire == JoinerWire::WrongOpening {
-                            let other = start_pairing_b(
-                                &TEST_CODE,
-                                sid.clone(),
-                                state.device_a.clone(),
-                                peer.clone(),
-                            )
-                            .unwrap();
-                            commitment_for(&state, &other.outbound)
-                        } else {
-                            spake2_commitment(&state).unwrap()
-                        };
-                        send(
-                            &mut socket,
-                            ControlMessage::Spake2Commit {
-                                pairing_session_id: sid.clone(),
-                                commitment: b64_encode(&committed),
-                            },
-                        )
-                        .await;
-                    }
-                }
+                send_joiner_opening(&mut socket, wire, &sid, &peer, &state, &reveal).await;
                 // A client that refuses the pairing here answers with an
                 // `Error`; hand it to the test instead of SPAKE2.
                 let answer = receive_after_commitment_wait(&mut socket).await;
@@ -1631,29 +1675,7 @@ mod tests {
                     send(&mut socket, bind.clone()).await;
                     send(&mut socket, complete.clone()).await;
                 }
-                // No receive deadline here: the timeout test pauses the clock
-                // while the client waits for an answer that never comes.
-                let mut after_confirm = Vec::new();
-                while let Some(Ok(frame)) = socket.recv().await {
-                    let axum::extract::ws::Message::Text(text) = frame else {
-                        continue;
-                    };
-                    match ControlMessage::decode(&text).unwrap() {
-                        ControlMessage::Ping { ts } => {
-                            send(&mut socket, ControlMessage::Pong { ts }).await;
-                        }
-                        message => {
-                            let last = matches!(
-                                message,
-                                ControlMessage::DeviceBind { .. } | ControlMessage::Error { .. }
-                            );
-                            after_confirm.push(message);
-                            if last {
-                                break;
-                            }
-                        }
-                    }
-                }
+                let after_confirm = receive_after_joiner_confirm(&mut socket).await;
                 let bound = matches!(
                     after_confirm.last(),
                     Some(ControlMessage::DeviceBind { .. })
