@@ -28,23 +28,8 @@ def counter(metric):
     return covered, count
 
 
-def validate(report, packages, minimum=MINIMUM, minimum_branches=None):
-    errors = []
-    thresholds = {"lines": minimum, "regions": minimum}
-    if minimum_branches is not None:
-        thresholds["branches"] = minimum_branches
-    if any(isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100
-           for value in thresholds.values()):
-        return ["coverage thresholds must be integer percentages from 0 to 100"], {}
-    data = report.get("data", []) if isinstance(report, dict) else []
-    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
-        return ["expected one LLVM workspace report"], {}
-    unit = data[0]
-    files = unit.get("files", [])
-    if not isinstance(files, list) or not files:
-        return ["report contains no product files"], {}
-    present, seen, product_sources = set(), set(), set()
-    sums = {name: [0, 0] for name in thresholds}
+def collect_sources(files, packages, errors, sums, present):
+    seen, product_sources = set(), set()
     for source in files:
         if not isinstance(source, dict) or not isinstance(source.get("filename"), str):
             errors.append("invalid source record")
@@ -75,6 +60,26 @@ def validate(report, packages, minimum=MINIMUM, minimum_branches=None):
         for key, (covered, count) in counts.items():
             sums[key][0] += covered
             sums[key][1] += count
+
+
+def validate(report, packages, minimum=MINIMUM, minimum_branches=None):
+    errors = []
+    thresholds = {"lines": minimum, "regions": minimum}
+    if minimum_branches is not None:
+        thresholds["branches"] = minimum_branches
+    if any(isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100
+           for value in thresholds.values()):
+        return ["coverage thresholds must be integer percentages from 0 to 100"], {}
+    data = report.get("data", []) if isinstance(report, dict) else []
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+        return ["expected one LLVM workspace report"], {}
+    unit = data[0]
+    files = unit.get("files", [])
+    if not isinstance(files, list) or not files:
+        return ["report contains no product files"], {}
+    present = set()
+    sums = {name: [0, 0] for name in thresholds}
+    collect_sources(files, packages, errors, sums, present)
     missing = packages - present
     if missing:
         errors.append("missing production crates: " + ", ".join(sorted(missing)))

@@ -131,7 +131,7 @@ def shell_commands(text):
             tokens = shlex.split(line, comments=True)
         except ValueError:
             continue  # A heredoc/body fragment is not a standalone command.
-        while tokens and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tokens[0]):
+        while tokens and re.fullmatch(r"[A-Za-z_]\w*=.*", tokens[0], flags=re.ASCII):
             tokens.pop(0)
         if tokens:
             commands.append(tokens)
@@ -172,18 +172,22 @@ def verify_workflow(check, workflow):
         if not isinstance(requirement, dict) or not matches_command(commands, requirement):
             raise PolicyError(f"required workflow command not found: {requirement}")
     if check.get("execution") == "release-before-publish":
-        ancestors = set()
+        verify_release_dependency(jobs, check["job"])
 
-        def visit(name):
-            needs = jobs.get(name, {}).get("needs", [])
-            for dependency in [needs] if isinstance(needs, str) else needs:
-                if dependency not in ancestors:
-                    ancestors.add(dependency)
-                    visit(dependency)
 
-        visit("publish")
-        if "publish" not in jobs or check["job"] not in ancestors:
-            raise PolicyError("release check is not a dependency of publication")
+def verify_release_dependency(jobs, required_job):
+    ancestors = set()
+
+    def visit(name):
+        needs = jobs.get(name, {}).get("needs", [])
+        for dependency in [needs] if isinstance(needs, str) else needs:
+            if dependency not in ancestors:
+                ancestors.add(dependency)
+                visit(dependency)
+
+    visit("publish")
+    if "publish" not in jobs or required_job not in ancestors:
+        raise PolicyError("release check is not a dependency of publication")
 
 
 def validate_check(check, root, platform, rust_tests, python_tests, workflow_loader):
@@ -197,36 +201,9 @@ def validate_check(check, root, platform, rust_tests, python_tests, workflow_loa
     applies = platform in platforms
     status = "registered" if applies else "other-platform"
     if kind == "rust":
-        package, target, name = check.get("package"), check.get("target"), check.get("test")
-        if not isinstance(package, str) or not check["source"].startswith(f"crates/{package}/"):
-            raise PolicyError("Rust source must belong to the named package")
-        if not isinstance(target, str) or not re.fullmatch(r"(?:lib|test|bin):[A-Za-z0-9_-]+", target):
-            raise PolicyError("Rust target must use kind:name")
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_][A-Za-z_0-9]*)*", name):
-            raise PolicyError("Rust test must be a qualified test name")
-        leaf = re.escape(name.split("::")[-1])
-        if not re.search(rf"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{leaf}\s*\(", path.read_text(encoding="utf-8")):
-            raise PolicyError(f"Rust test function missing in source: {name}")
-        if applies and rust_tests is not None:
-            if name not in rust_tests.get((package, target), set()):
-                raise PolicyError(f"Rust test not discovered (or ignored) in {package}/{target}: {name}")
-            status = "discovered"
+        status = verify_rust_registration(check, path, applies, rust_tests, status)
     elif kind == "python":
-        name = check.get("test")
-        if not isinstance(name, str) or len(name.split(".")) != 3:
-            raise PolicyError("Python test must use module.Class.method")
-        module, class_name, method = name.split(".")
-        if module != path.stem or not check["source"].startswith("scripts/tests/"):
-            raise PolicyError("Python source must identify its scripts/tests module")
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        if not any(isinstance(node, ast.ClassDef) and node.name == class_name
-                   and any(isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name == method
-                           for child in node.body) for node in tree.body):
-            raise PolicyError(f"Python test method missing in source: {name}")
-        if applies and python_tests is not None:
-            if name not in python_tests:
-                raise PolicyError(f"Python unittest not discovered (or skipped): {name}")
-            status = "discovered"
+        status = verify_python_registration(check, path, applies, python_tests, status)
     elif kind == "workflow":
         if not check["source"].startswith(".github/workflows/"):
             raise PolicyError("workflow source must be under .github/workflows")
@@ -240,6 +217,42 @@ def validate_check(check, root, platform, rust_tests, python_tests, workflow_loa
     return {"kind": kind, "source": check["source"], "test": check.get("test"),
             "status": status, "platforms": platforms, "execution": check.get("execution", "routine-ci")}
 
+
+def verify_rust_registration(check, path, applies, rust_tests, status):
+    package, target, name = check.get("package"), check.get("target"), check.get("test")
+    if not isinstance(package, str) or not check["source"].startswith(f"crates/{package}/"):
+        raise PolicyError("Rust source must belong to the named package")
+    if not isinstance(target, str) or not re.fullmatch(r"(?:lib|test|bin):[A-Za-z0-9_-]+", target):
+        raise PolicyError("Rust target must use kind:name")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", name, flags=re.ASCII):
+        raise PolicyError("Rust test must be a qualified test name")
+    leaf = re.escape(name.split("::")[-1])
+    if not re.search(rf"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{leaf}\s*\(", path.read_text(encoding="utf-8")):
+        raise PolicyError(f"Rust test function missing in source: {name}")
+    if applies and rust_tests is not None:
+        if name not in rust_tests.get((package, target), set()):
+            raise PolicyError(f"Rust test not discovered (or ignored) in {package}/{target}: {name}")
+        status = "discovered"
+    return status
+
+
+def verify_python_registration(check, path, applies, python_tests, status):
+    name = check.get("test")
+    if not isinstance(name, str) or len(name.split(".")) != 3:
+        raise PolicyError("Python test must use module.Class.method")
+    module, class_name, method = name.split(".")
+    if module != path.stem or not check["source"].startswith("scripts/tests/"):
+        raise PolicyError("Python source must identify its scripts/tests module")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    if not any(isinstance(node, ast.ClassDef) and node.name == class_name
+               and any(isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name == method
+                       for child in node.body) for node in tree.body):
+        raise PolicyError(f"Python test method missing in source: {name}")
+    if applies and python_tests is not None:
+        if name not in python_tests:
+            raise PolicyError(f"Python unittest not discovered (or skipped): {name}")
+        status = "discovered"
+    return status
 
 def evaluate(document, root, platform, rust_tests=None, python_tests=None, workflow_loader=load_workflow):
     errors = []
@@ -263,34 +276,15 @@ def evaluate(document, root, platform, rust_tests=None, python_tests=None, workf
             errors.append("defect must be an object")
             continue
         identity = row.get("id")
-        if not isinstance(identity, str) or not re.fullmatch(r"F[0-9]{2,}", identity) or identity != f"F{int(identity[1:]):02}":
+        if not isinstance(identity, str) or not re.fullmatch(r"F\d{2,}", identity, flags=re.ASCII) or identity != f"F{int(identity[1:]):02}":
             errors.append(f"invalid stable defect ID: {identity}")
             continue
         if identity in seen:
             errors.append(f"duplicate defect ID: {identity}")
             continue
         seen.add(identity)
-        result = {"id": identity, "registered": False, "checks": []}
-        report["defects"].append(result)
-        row_errors = len(errors)
-        if "covered" in row:
-            errors.append(f"{identity}: manual covered flags are forbidden; register concrete checks")
-        if not isinstance(row.get("description"), str) or not row["description"].strip():
-            errors.append(f"{identity}: defect description is required")
-        try:
-            string_list(row.get("fixes"), "fixes")
-        except PolicyError as error:
-            errors.append(f"{identity}: {error}")
-        checks = row.get("checks")
-        if not isinstance(checks, list):
-            errors.append(f"{identity}: checks must be a list")
-            continue
-        for check in checks:
-            try:
-                result["checks"].append(validate_check(check, root, platform, rust_tests, python_tests, workflow_loader))
-            except (PolicyError, OSError, SyntaxError, ValueError, TypeError) as error:
-                errors.append(f"{identity}: {error}")
-        result["registered"] = bool(checks) and len(errors) == row_errors
+        report["defects"].append(evaluate_defect(
+            row, identity, errors, root, platform, rust_tests, python_tests, workflow_loader))
     missing = BASELINE_IDS - seen
     if missing:
         errors.append("baseline defect IDs cannot be removed: " + ", ".join(sorted(missing)))
@@ -306,8 +300,32 @@ def evaluate(document, root, platform, rust_tests=None, python_tests=None, workf
     return report
 
 
+def evaluate_defect(row, identity, errors, root, platform, rust_tests, python_tests, workflow_loader):
+    result = {"id": identity, "registered": False, "checks": []}
+    row_errors = len(errors)
+    if "covered" in row:
+        errors.append(f"{identity}: manual covered flags are forbidden; register concrete checks")
+    if not isinstance(row.get("description"), str) or not row["description"].strip():
+        errors.append(f"{identity}: defect description is required")
+    try:
+        string_list(row.get("fixes"), "fixes")
+    except PolicyError as error:
+        errors.append(f"{identity}: {error}")
+    checks = row.get("checks")
+    if not isinstance(checks, list):
+        errors.append(f"{identity}: checks must be a list")
+        return result
+    for check in checks:
+        try:
+            result["checks"].append(validate_check(check, root, platform, rust_tests, python_tests, workflow_loader))
+        except (PolicyError, OSError, SyntaxError, ValueError, TypeError) as error:
+            errors.append(f"{identity}: {error}")
+    result["registered"] = bool(checks) and len(errors) == row_errors
+    return result
+
+
 def current_platform():
-    return "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else "linux"
+    return {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
 
 
 def main(argv=None):
