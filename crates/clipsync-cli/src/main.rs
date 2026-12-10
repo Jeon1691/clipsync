@@ -78,162 +78,7 @@ async fn run(cli: Cli) -> Result<(), CoreError> {
             }
             Ok(())
         }
-        Commands::Room(RoomCmd::Create {
-            ttl,
-            no_auto_sync,
-            foreground,
-            background: _,
-            background_worker,
-            insecure_skip_sas,
-            accept_reduced_protection,
-        }) => {
-            let app = App::open()?;
-            let _ = app.identity()?;
-            let ttl_raw = ttl.clone();
-            let dur = ttl
-                .map(|s| duration::parse_duration(&s))
-                .transpose()
-                .map_err(|e| CoreError::Message(e.to_string()))?;
-            let json = cli.json;
-            if !foreground && !background_worker {
-                return pairing_bg::spawn_background_create(
-                    &app,
-                    ttl_raw.as_deref(),
-                    no_auto_sync,
-                    insecure_skip_sas,
-                    json,
-                )
-                .await;
-            }
-            let confirm = if background_worker {
-                background_confirmer(app.store.clone(), insecure_skip_sas)
-            } else {
-                terminal_confirmer(SasMode {
-                    json,
-                    non_interactive: cli.non_interactive,
-                    skip: insecure_skip_sas,
-                    accept_reduced: accept_reduced_protection,
-                })
-            };
-            let offer = app
-                .room_create(
-                    dur,
-                    no_auto_sync,
-                    json,
-                    |offer| {
-                        if background_worker {
-                            // This stdout is the shared log file. The foreground
-                            // parent shows the code from pairing.json; never
-                            // persist it here.
-                            println!("{BACKGROUND_WAITING_STATUS}");
-                        } else if json {
-                            println!(
-                                "{}",
-                                serde_json::json!({
-                                    "event": "pairing_code",
-                                    "pairing_code": offer.pairing_code,
-                                    "room_id": offer.room_id,
-                                    "expires_at": offer.expires_at,
-                                })
-                            );
-                        } else {
-                            println!("pairing code: {}", shown_identifier(&offer.pairing_code));
-                            println!("room: {}", shown_identifier(offer.room_id.as_str()));
-                            println!("expires: {}", offer.expires_at);
-                            println!("waiting for the other device to join…");
-                        }
-                        let _ = io::stdout().flush();
-                    },
-                    confirm,
-                )
-                .await?;
-            if background_worker {
-                println!("{BACKGROUND_PAIRED_STATUS}");
-                return Ok(());
-            }
-            emit(
-                json,
-                serde_json::json!({
-                    "ok": true,
-                    "pairing_code": offer.pairing_code,
-                    "room_id": offer.room_id,
-                }),
-            );
-            if !json {
-                println!("paired");
-            }
-            Ok(())
-        }
-        Commands::Room(RoomCmd::Join {
-            code,
-            no_auto_sync,
-            insecure_skip_sas,
-            accept_reduced_protection,
-        }) => {
-            let app = App::open()?;
-            let confirm = terminal_confirmer(SasMode {
-                json: cli.json,
-                non_interactive: cli.non_interactive,
-                skip: insecure_skip_sas,
-                accept_reduced: accept_reduced_protection,
-            });
-            let room = app.room_join(&code, no_auto_sync, confirm).await?;
-            emit(
-                cli.json,
-                serde_json::json!({"room_id": room.room_id, "role": room.role}),
-            );
-            if !cli.json {
-                println!("joined room {}", shown_identifier(room.room_id.as_str()));
-            }
-            Ok(())
-        }
-        Commands::Room(RoomCmd::Confirm {
-            code,
-            accept_reduced_protection,
-        }) => {
-            let app = App::open()?;
-            let mode = SasMode {
-                json: cli.json,
-                non_interactive: cli.non_interactive,
-                skip: false,
-                accept_reduced: accept_reduced_protection,
-            };
-            answer_background(&app, code.as_deref(), false, mode).await
-        }
-        Commands::Room(RoomCmd::Reject) => {
-            let app = App::open()?;
-            let mode = SasMode {
-                json: cli.json,
-                non_interactive: cli.non_interactive,
-                skip: false,
-                accept_reduced: false,
-            };
-            answer_background(&app, None, true, mode).await
-        }
-        Commands::Room(RoomCmd::Leave { yes }) => {
-            if !yes && !cli.yes && !cli.non_interactive {
-                eprintln!("pass --yes to leave the current room");
-                return Err(CoreError::Message("confirmation required".into()));
-            }
-            App::open()?.room_leave()?;
-            emit(cli.json, serde_json::json!({"ok": true}));
-            Ok(())
-        }
-        Commands::Room(RoomCmd::List) => {
-            let rooms = App::open()?.room_list()?;
-            emit(cli.json, serde_json::to_value(&rooms)?);
-            if !cli.json {
-                for r in rooms {
-                    println!(
-                        "{}  epoch {}  {:?}",
-                        shown_identifier(r.room_id.as_str()),
-                        r.epoch,
-                        r.role
-                    );
-                }
-            }
-            Ok(())
-        }
+        Commands::Room(command) => run_room(command, cli.json, cli.yes, cli.non_interactive).await,
         Commands::Push { r#type, file } => {
             let summary = App::open()?.push(r#type.as_deref(), &file, true).await?;
             emit(
@@ -364,4 +209,188 @@ async fn run(cli: Cli) -> Result<(), CoreError> {
             Ok(())
         }
     }
+}
+
+async fn run_room(
+    command: RoomCmd,
+    json: bool,
+    global_yes: bool,
+    non_interactive: bool,
+) -> Result<(), CoreError> {
+    match command {
+        RoomCmd::Create {
+            ttl,
+            no_auto_sync,
+            foreground,
+            background: _,
+            background_worker,
+            insecure_skip_sas,
+            accept_reduced_protection,
+        } => {
+            create_room(
+                ttl,
+                no_auto_sync,
+                foreground,
+                background_worker,
+                SasMode {
+                    json,
+                    non_interactive,
+                    skip: insecure_skip_sas,
+                    accept_reduced: accept_reduced_protection,
+                },
+            )
+            .await
+        }
+        RoomCmd::Join {
+            code,
+            no_auto_sync,
+            insecure_skip_sas,
+            accept_reduced_protection,
+        } => {
+            let app = App::open()?;
+            let confirm = terminal_confirmer(SasMode {
+                json,
+                non_interactive,
+                skip: insecure_skip_sas,
+                accept_reduced: accept_reduced_protection,
+            });
+            let room = app.room_join(&code, no_auto_sync, confirm).await?;
+            emit(
+                json,
+                serde_json::json!({"room_id": room.room_id, "role": room.role}),
+            );
+            if !json {
+                println!("joined room {}", shown_identifier(room.room_id.as_str()));
+            }
+            Ok(())
+        }
+        RoomCmd::Confirm {
+            code,
+            accept_reduced_protection,
+        } => {
+            let app = App::open()?;
+            let mode = SasMode {
+                json,
+                non_interactive,
+                skip: false,
+                accept_reduced: accept_reduced_protection,
+            };
+            answer_background(&app, code.as_deref(), false, mode).await
+        }
+        RoomCmd::Reject => {
+            let app = App::open()?;
+            let mode = SasMode {
+                json,
+                non_interactive,
+                skip: false,
+                accept_reduced: false,
+            };
+            answer_background(&app, None, true, mode).await
+        }
+        RoomCmd::Leave { yes } => {
+            if !yes && !global_yes && !non_interactive {
+                eprintln!("pass --yes to leave the current room");
+                return Err(CoreError::Message("confirmation required".into()));
+            }
+            App::open()?.room_leave()?;
+            emit(json, serde_json::json!({"ok": true}));
+            Ok(())
+        }
+        RoomCmd::List => {
+            let rooms = App::open()?.room_list()?;
+            emit(json, serde_json::to_value(&rooms)?);
+            if !json {
+                for r in rooms {
+                    println!(
+                        "{}  epoch {}  {:?}",
+                        shown_identifier(r.room_id.as_str()),
+                        r.epoch,
+                        r.role
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn create_room(
+    ttl: Option<String>,
+    no_auto_sync: bool,
+    foreground: bool,
+    background_worker: bool,
+    mode: SasMode,
+) -> Result<(), CoreError> {
+    let json = mode.json;
+    let insecure_skip_sas = mode.skip;
+    let app = App::open()?;
+    let _ = app.identity()?;
+    let ttl_raw = ttl.clone();
+    let dur = ttl
+        .map(|s| duration::parse_duration(&s))
+        .transpose()
+        .map_err(|e| CoreError::Message(e.to_string()))?;
+    if !foreground && !background_worker {
+        return pairing_bg::spawn_background_create(
+            &app,
+            ttl_raw.as_deref(),
+            no_auto_sync,
+            insecure_skip_sas,
+            json,
+        )
+        .await;
+    }
+    let confirm = if background_worker {
+        background_confirmer(app.store.clone(), insecure_skip_sas)
+    } else {
+        terminal_confirmer(mode)
+    };
+    let offer = app
+        .room_create(
+            dur,
+            no_auto_sync,
+            json,
+            |offer| {
+                if background_worker {
+                    // This stdout is the shared log file. The foreground
+                    // parent shows the code from pairing.json; never
+                    // persist it here.
+                    println!("{BACKGROUND_WAITING_STATUS}");
+                } else if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "pairing_code",
+                            "pairing_code": offer.pairing_code,
+                            "room_id": offer.room_id,
+                            "expires_at": offer.expires_at,
+                        })
+                    );
+                } else {
+                    println!("pairing code: {}", shown_identifier(&offer.pairing_code));
+                    println!("room: {}", shown_identifier(offer.room_id.as_str()));
+                    println!("expires: {}", offer.expires_at);
+                    println!("waiting for the other device to join…");
+                }
+                let _ = io::stdout().flush();
+            },
+            confirm,
+        )
+        .await?;
+    if background_worker {
+        println!("{BACKGROUND_PAIRED_STATUS}");
+        return Ok(());
+    }
+    emit(
+        json,
+        serde_json::json!({
+            "ok": true,
+            "pairing_code": offer.pairing_code,
+            "room_id": offer.room_id,
+        }),
+    );
+    if !json {
+        println!("paired");
+    }
+    Ok(())
 }
