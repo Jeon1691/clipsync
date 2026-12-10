@@ -280,28 +280,7 @@ where
         _ => None,
     };
     let deadline = Instant::now() + CONFIRM_COMMAND_DEADLINE;
-    let mut announced_wait = false;
-    let wait = loop {
-        let wait = load_live(app)?;
-        match wait.status.as_str() {
-            STATUS_CONFIRM_SAS if wait.sas.is_some() => break wait,
-            // No joiner will ever be shown by a worker that already exited.
-            STATUS_WAITING if !pid_alive(wait.pid) => return Err(not_answerable(&wait)),
-            STATUS_WAITING if reject => break wait,
-            STATUS_WAITING => {
-                if !announced_wait && !mode.json {
-                    println!("waiting for the other device to join…");
-                    let _ = io::stdout().flush();
-                    announced_wait = true;
-                }
-            }
-            _ => return Err(not_answerable(&wait)),
-        }
-        if Instant::now() >= deadline {
-            return Err(CoreError::Timeout);
-        }
-        tokio::time::sleep(PAIRING_FILE_POLL).await;
-    };
+    let wait = wait_for_answerable_pairing(app, deadline, reject, mode).await?;
 
     if reject {
         return reject_background(app, wait, deadline, mode).await;
@@ -350,15 +329,33 @@ where
         }
     };
 
+    let answered = record_pairing_answer(app, &wait, &sas, decision)?;
+    if decision == SasDecision::Rejected {
+        wait_for_worker_exit(app, &answered, deadline).await?;
+        return Err(CoreError::Pairing(
+            "verification code does not match the other device; pairing aborted and nothing was stored"
+                .into(),
+        ));
+    }
+
+    wait_for_pairing_result(app, deadline, mode).await
+}
+
+fn record_pairing_answer(
+    app: &App,
+    wait: &PairingWait,
+    sas: &str,
+    decision: SasDecision,
+) -> Result<PairingWait, CoreError> {
     // The prompt may have taken a while: answer only the same live request,
     // checked and written under the pairing lock.
-    let answered = app.store.update_pairing_wait(|current| {
+    app.store.update_pairing_wait(|current| {
         let Some(mut answered) = current else {
             return (None, Err(no_pairing()));
         };
         if answered.status != STATUS_CONFIRM_SAS
             || answered.pid != wait.pid
-            || answered.sas.as_deref() != Some(sas.as_str())
+            || answered.sas.as_deref() != Some(sas)
         {
             let error = not_answerable(&answered);
             return (None, Err(error));
@@ -379,15 +376,44 @@ where
             .into(),
         );
         (Some(answered.clone()), Ok(answered))
-    })??;
-    if decision == SasDecision::Rejected {
-        wait_for_worker_exit(app, &answered, deadline).await?;
-        return Err(CoreError::Pairing(
-            "verification code does not match the other device; pairing aborted and nothing was stored"
-                .into(),
-        ));
-    }
+    })?
+}
 
+async fn wait_for_answerable_pairing(
+    app: &App,
+    deadline: Instant,
+    reject: bool,
+    mode: SasMode,
+) -> Result<PairingWait, CoreError> {
+    let mut announced_wait = false;
+    loop {
+        let wait = load_live(app)?;
+        match wait.status.as_str() {
+            STATUS_CONFIRM_SAS if wait.sas.is_some() => return Ok(wait),
+            // No joiner will ever be shown by a worker that already exited.
+            STATUS_WAITING if !pid_alive(wait.pid) => return Err(not_answerable(&wait)),
+            STATUS_WAITING if reject => return Ok(wait),
+            STATUS_WAITING => {
+                if !announced_wait && !mode.json {
+                    println!("waiting for the other device to join…");
+                    let _ = io::stdout().flush();
+                    announced_wait = true;
+                }
+            }
+            _ => return Err(not_answerable(&wait)),
+        }
+        if Instant::now() >= deadline {
+            return Err(CoreError::Timeout);
+        }
+        tokio::time::sleep(PAIRING_FILE_POLL).await;
+    }
+}
+
+async fn wait_for_pairing_result(
+    app: &App,
+    deadline: Instant,
+    mode: SasMode,
+) -> Result<(), CoreError> {
     loop {
         let Some(done) = app.store.load_pairing_wait()? else {
             return Err(CoreError::Message("pairing was cancelled".into()));

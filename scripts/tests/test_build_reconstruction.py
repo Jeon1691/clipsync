@@ -28,10 +28,9 @@ elif args[:2] == ["image", "inspect"]:
     print('[{"Id":"synthetic-fixture"}]')
 elif args[0] == "run":
     if mode == "require-caller-ownership":
-        expected = f"REPEATABILITY_REPORT_OWNER={os.getuid()}:{os.getgid()}"
-        settings = [args[i + 1] for i, arg in enumerate(args) if arg == "--env"]
-        if expected not in settings:
-            print("exported output directories would remain owned by container root", file=sys.stderr)
+        expected = f"{os.getuid()}:{os.getgid()}"
+        if args[args.index("--user") + 1] != expected or expected.startswith("0:"):
+            print("expected a non-root container running with caller ownership", file=sys.stderr)
             raise SystemExit(78)
     mounts = [args[i + 1] for i, arg in enumerate(args) if arg == "--mount"]
     fields = [dict(item.split("=", 1) for item in mount.split(",") if "=" in item) for mount in mounts]
@@ -146,13 +145,22 @@ class BuildReconstructionTests(unittest.TestCase):
         self.assertEqual((self.runs()[0] / "platform.txt").read_text(), "linux/arm64\n")
         self.assert_platform_arguments("linux/arm64", expected_builds=2)
 
-    def test_build_exports_request_the_callers_ownership_before_host_cleanup(self):
+    def test_build_runs_without_root_and_exports_with_caller_ownership(self):
         result = self.invoke(mode="require-caller-ownership")
         self.assertEqual(result.returncode, 0, result.stderr)
         current, = self.runs()
         self.assertTrue((current / "comparison.txt").is_file())
         for build in ["first", "second"]:
             self.assertFalse((current / build / "outputs").exists())
+
+    def test_root_caller_fails_before_docker_or_report_creation(self):
+        identity = self.tools / "id"
+        identity.write_text("#!/bin/sh\nprintf '0\\n'\n")
+        identity.chmod(0o755)
+        result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse(self.parent.exists())
+        self.assertFalse(self.log.exists())
 
     def test_malformed_caller_ids_fail_before_docker_or_report_creation(self):
         identity = self.tools / "id"

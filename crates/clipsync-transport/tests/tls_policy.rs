@@ -4,7 +4,6 @@
 //! process so the CA environment and cached TLS configuration cannot leak into
 //! other tests or mutate the host's trust store.
 
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -18,6 +17,7 @@ use rcgen::{
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::process::Command;
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -138,6 +138,7 @@ async fn exercise_private_trust(websocket: bool) {
             .env(CHILD_URL, format!("{scheme}://{host}:{port}/healthz"))
             .env(CA_FILE_ENV, roots.path().join(root))
             .output()
+            .await
             .unwrap();
         assert!(
             output.status.success(),

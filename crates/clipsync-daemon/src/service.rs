@@ -470,40 +470,7 @@ mod tests {
         use std::time::{Duration, Instant};
         const CHILD: &str = "CLIPSYNC_TEST_SERVICE_FALLBACK";
         if let Ok(case) = std::env::var(CHILD) {
-            let root = PathBuf::from(std::env::var_os("CLIPSYNC_TEST_FIXTURE_ROOT").unwrap());
-            let paths = AppPaths::from_root(root.join("app"));
-            paths.ensure().unwrap();
-            let executable = root.join(if case == "spawn-failed" {
-                "missing-daemon"
-            } else {
-                "daemon"
-            });
-            #[cfg(target_os = "macos")]
-            let result = install_launchd(&executable, &paths);
-            #[cfg(target_os = "linux")]
-            let result = install_systemd(&executable, &paths);
-            if case == "spawn-failed"
-                || case == "bad-parent"
-                || cfg!(target_os = "linux") && case == "missing-manager"
-            {
-                assert!(result.is_err());
-                assert!(!root.join("spawned").exists());
-                return;
-            }
-            result.unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !root.join("spawned").exists() {
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let arguments = fs::read_to_string(root.join("spawned")).unwrap();
-            assert!(arguments.starts_with("daemon run\n"), "{arguments}");
-            if case == "present" {
-                assert!(arguments.contains("app-home"));
-            }
-            assert!(is_service_installed());
-            stop_and_uninstall().unwrap();
-            assert!(!is_service_installed());
+            verify_service_fallback_child(&case);
             return;
         }
         for case in [
@@ -569,6 +536,46 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn verify_service_fallback_child(case: &str) {
+        use std::time::{Duration, Instant};
+
+        let root = PathBuf::from(std::env::var_os("CLIPSYNC_TEST_FIXTURE_ROOT").unwrap());
+        let paths = AppPaths::from_root(root.join("app"));
+        paths.ensure().unwrap();
+        let executable = root.join(if case == "spawn-failed" {
+            "missing-daemon"
+        } else {
+            "daemon"
+        });
+        #[cfg(target_os = "macos")]
+        let result = install_launchd(&executable, &paths);
+        #[cfg(target_os = "linux")]
+        let result = install_systemd(&executable, &paths);
+        if case == "spawn-failed"
+            || case == "bad-parent"
+            || cfg!(target_os = "linux") && case == "missing-manager"
+        {
+            assert!(result.is_err());
+            assert!(!root.join("spawned").exists());
+            return;
+        }
+        result.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !root.join("spawned").exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let arguments = fs::read_to_string(root.join("spawned")).unwrap();
+        assert!(arguments.starts_with("daemon run\n"), "{arguments}");
+        if case == "present" {
+            assert!(arguments.contains("app-home"));
+        }
+        assert!(is_service_installed());
+        stop_and_uninstall().unwrap();
+        assert!(!is_service_installed());
     }
 
     #[cfg(target_os = "linux")]

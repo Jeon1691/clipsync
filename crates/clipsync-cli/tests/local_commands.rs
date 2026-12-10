@@ -195,9 +195,9 @@ async fn cli_push_and_pull_preserve_daemon_payloads_in_json_and_human_output() {
         }
     });
     for json in [false, true] {
-        use std::io::Write;
         use std::process::Stdio;
-        let mut push = Command::new(env!("CARGO_BIN_EXE_clipsync"));
+        use tokio::io::AsyncWriteExt;
+        let mut push = tokio::process::Command::new(env!("CARGO_BIN_EXE_clipsync"));
         if json {
             push.arg("--json");
         }
@@ -215,8 +215,9 @@ async fn cli_push_and_pull_preserve_daemon_payloads_in_json_and_human_output() {
             .take()
             .unwrap()
             .write_all(b"stdin payload")
+            .await
             .unwrap();
-        let output = push.wait_with_output().unwrap();
+        let output = push.wait_with_output().await.unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -229,7 +230,10 @@ async fn cli_push_and_pull_preserve_daemon_payloads_in_json_and_human_output() {
             );
         }
         for expected in ["received text\n", "received text\n", "received item\n"] {
-            let output = cli(root.path(), json, &["pull"]);
+            let root_path = root.path().to_owned();
+            let output = tokio::task::spawn_blocking(move || cli(&root_path, json, &["pull"]))
+                .await
+                .unwrap();
             assert!(
                 output.status.success(),
                 "{}",

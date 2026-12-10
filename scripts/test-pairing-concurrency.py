@@ -85,6 +85,45 @@ def remove_test_keychain_items():
     raise RuntimeError(f"more than {MAX_KEYCHAIN_DELETIONS} {TEST_KEYCHAIN_SERVICE} keychain entries")
 
 
+def find_e2e_executable(artifacts):
+    executables = set()
+    for line in artifacts.read_text().splitlines():
+        artifact = json.loads(line)
+        if (
+            artifact.get("reason") == "compiler-artifact"
+            and artifact["target"]["name"] == "e2e"
+            and "test" in artifact["target"]["kind"]
+            and artifact.get("executable")
+        ):
+            executables.add(artifact["executable"])
+    if len(executables) != 1:
+        raise RuntimeError(f"expected one e2e executable, found {len(executables)}")
+    return Path(executables.pop())
+
+def wait_for_copies(copies, deadline):
+    while True:
+        codes = [child.poll() for child in copies]
+        if any(code is not None and code != 0 for code in codes):
+            raise RuntimeError(f"e2e copy failed with exit codes {codes}")
+        if all(code == 0 for code in codes):
+            return
+        time.sleep(min(0.1, remaining(deadline)))
+
+def record_cleanup(report, children):
+    unreaped = cleanup(children)
+    if unreaped:
+        report.update(status="failed", unreaped_pids=unreaped)
+    try:
+        removed = remove_test_keychain_items()
+        report["test_keychain_entries_removed"] = removed
+        # Passing suites that left nothing to remove never reached the
+        # native keychain, so they did not measure its latency.
+        if sys.platform == "darwin" and report["status"] == "passed" and removed == 0:
+            report.update(status="failed", error="no test keychain entries: the opt-in had no effect")
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        report.update(status="failed", keychain_cleanup_error=str(error))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--executable", type=Path, help="reuse an exact compiled e2e binary")
@@ -128,19 +167,7 @@ def main():
                 children.append(build)
                 if build.wait(timeout=remaining(deadline)) != 0:
                     raise RuntimeError(f"cargo build failed; see {build_log}")
-                executables = set()
-                for line in artifacts.read_text().splitlines():
-                    artifact = json.loads(line)
-                    if (
-                        artifact.get("reason") == "compiler-artifact"
-                        and artifact["target"]["name"] == "e2e"
-                        and "test" in artifact["target"]["kind"]
-                        and artifact.get("executable")
-                    ):
-                        executables.add(artifact["executable"])
-                if len(executables) != 1:
-                    raise RuntimeError(f"expected one e2e executable, found {len(executables)}")
-                executable = Path(executables.pop())
+                executable = find_e2e_executable(artifacts)
 
             command = [
                 str(executable.resolve()), "--nocapture", "--test-threads=10",
@@ -163,14 +190,8 @@ def main():
                 copies.append(child)
                 report["copies"].append({"copy": number, "pid": child.pid, "log": str(log)})
 
-            while True:
-                codes = [child.poll() for child in copies]
-                if any(code is not None and code != 0 for code in codes):
-                    raise RuntimeError(f"e2e copy failed with exit codes {codes}")
-                if all(code == 0 for code in codes):
-                    report["status"] = "passed"
-                    break
-                time.sleep(min(0.1, remaining(deadline)))
+            wait_for_copies(copies, deadline)
+            report["status"] = "passed"
         except (TimeoutError, subprocess.TimeoutExpired) as error:
             report.update(status="timed_out", error=str(error))
         except (KeyboardInterrupt, InterruptedError) as error:
@@ -178,18 +199,7 @@ def main():
         except (OSError, ValueError, RuntimeError) as error:
             report["error"] = str(error)
         finally:
-            unreaped = cleanup(children)
-            if unreaped:
-                report.update(status="failed", unreaped_pids=unreaped)
-            try:
-                removed = remove_test_keychain_items()
-                report["test_keychain_entries_removed"] = removed
-                # Passing suites that left nothing to remove never reached the
-                # native keychain, so they did not measure its latency.
-                if sys.platform == "darwin" and report["status"] == "passed" and removed == 0:
-                    report.update(status="failed", error="no test keychain entries: the opt-in had no effect")
-            except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-                report.update(status="failed", keychain_cleanup_error=str(error))
+            record_cleanup(report, children)
             if build is not None:
                 report["build"]["exit_code"] = build.returncode
             for copy, child in zip(report["copies"], copies):

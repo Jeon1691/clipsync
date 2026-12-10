@@ -164,10 +164,8 @@ async fn pair_homes(relay: &str) -> (TempDir, TempDir) {
 async fn start_pairing_observer(
     relay: &str,
 ) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
-    use axum::extract::ws::{Message, WebSocketUpgrade};
+    use axum::extract::ws::WebSocketUpgrade;
     use axum::routing::{any, get};
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -182,57 +180,8 @@ async fn start_pairing_observer(
                 let upstream = websocket_url.clone();
                 let binds = bind_tx.clone();
                 async move {
-                    upgrade.on_upgrade(move |client| async move {
-                        let (upstream, _) =
-                            tokio_tungstenite::connect_async(upstream).await.unwrap();
-                        let (mut client_tx, mut client_rx) = client.split();
-                        let (mut upstream_tx, mut upstream_rx) = upstream.split();
-                        let outbound = async {
-                            while let Some(Ok(message)) = client_rx.next().await {
-                                match message {
-                                    Message::Text(text) => {
-                                        if let Ok(clipsync_protocol::ControlMessage::DeviceBind {
-                                            nonce,
-                                            ..
-                                        }) = clipsync_protocol::ControlMessage::decode(&text)
-                                        {
-                                            binds.send(nonce).unwrap();
-                                        }
-                                        if upstream_tx
-                                            .send(UpstreamMessage::Text(text.to_string().into()))
-                                            .await
-                                            .is_err()
-                                        {
-                                            break;
-                                        }
-                                    }
-                                    Message::Close(_) => break,
-                                    _ => {}
-                                }
-                            }
-                        };
-                        let inbound = async {
-                            while let Some(Ok(message)) = upstream_rx.next().await {
-                                match message {
-                                    UpstreamMessage::Text(text) => {
-                                        if client_tx
-                                            .send(Message::Text(text.to_string().into()))
-                                            .await
-                                            .is_err()
-                                        {
-                                            break;
-                                        }
-                                    }
-                                    UpstreamMessage::Close(_) => break,
-                                    _ => {}
-                                }
-                            }
-                        };
-                        tokio::select! {
-                            _ = outbound => {}
-                            _ = inbound => {}
-                        }
-                    })
+                    upgrade
+                        .on_upgrade(move |client| observe_pairing_frames(client, upstream, binds))
                 }
             }),
         )
@@ -262,6 +211,63 @@ async fn start_pairing_observer(
         }));
     tokio::spawn(async move { axum::serve(listener, proxy).await.unwrap() });
     (format!("http://{addr}"), bind_rx)
+}
+
+async fn observe_pairing_frames(
+    client: axum::extract::ws::WebSocket,
+    upstream: String,
+    binds: tokio::sync::mpsc::UnboundedSender<String>,
+) {
+    use axum::extract::ws::Message;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
+
+    let (upstream, _) = tokio_tungstenite::connect_async(upstream).await.unwrap();
+    let (mut client_tx, mut client_rx) = client.split();
+    let (mut upstream_tx, mut upstream_rx) = upstream.split();
+    let outbound = async {
+        while let Some(Ok(message)) = client_rx.next().await {
+            match message {
+                Message::Text(text) => {
+                    if let Ok(clipsync_protocol::ControlMessage::DeviceBind { nonce, .. }) =
+                        clipsync_protocol::ControlMessage::decode(&text)
+                    {
+                        binds.send(nonce).unwrap();
+                    }
+                    if upstream_tx
+                        .send(UpstreamMessage::Text(text.to_string().into()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+    let inbound = async {
+        while let Some(Ok(message)) = upstream_rx.next().await {
+            match message {
+                UpstreamMessage::Text(text) => {
+                    if client_tx
+                        .send(Message::Text(text.to_string().into()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                UpstreamMessage::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+    tokio::select! {
+        _ = outbound => {}
+        _ = inbound => {}
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

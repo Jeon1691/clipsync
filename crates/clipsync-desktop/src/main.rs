@@ -202,62 +202,28 @@ impl DesktopApp {
             ui.label(egui::RichText::new("Desktop").size(28.0).strong());
             ui.add_space(8.0);
             let line = match (&self.status.room_id, self.status.connected) {
-                (Some(room), true) => format!("Paired · {}… · relay connected", &room[..room.len().min(8)]),
-                (Some(room), false) => format!("Paired · {}… · daemon {}", &room[..room.len().min(8)], if self.status.daemon { "up" } else { "off" }),
+                (Some(room), true) => {
+                    format!("Paired · {}… · relay connected", &room[..room.len().min(8)])
+                }
+                (Some(room), false) => format!(
+                    "Paired · {}… · daemon {}",
+                    &room[..room.len().min(8)],
+                    if self.status.daemon { "up" } else { "off" }
+                ),
                 (None, _) => "Not paired".into(),
             };
             ui.label(egui::RichText::new(line).monospace().weak());
             ui.label(
-                egui::RichText::new(format!("device {}", &self.status.device_id[..self.status.device_id.len().min(12)]))
-                    .monospace()
-                    .weak(),
+                egui::RichText::new(format!(
+                    "device {}",
+                    &self.status.device_id[..self.status.device_id.len().min(12)]
+                ))
+                .monospace()
+                .weak(),
             );
             ui.add_space(16.0);
 
-            if let Some(prompt) = &self.sas_prompt {
-                // The relay chose this name: keep bidi and control characters
-                // inert, and keep it out of the code's label.
-                let peer = if prompt.check.peer_device_name.is_empty() {
-                    "the other device".to_owned()
-                } else {
-                    // Quoted, so the name reads as a name and not as a line
-                    // of its own.
-                    format!(
-                        "\"{}\"",
-                        sanitize_untrusted(&prompt.check.peer_device_name, MAX_PEER_NAME_COLUMNS)
-                    )
-                };
-                let mut decision = None;
-                egui::Frame::NONE
-                    .fill(PANEL)
-                    .corner_radius(16.0)
-                    .inner_margin(16.0)
-                    .show(ui, |ui| {
-                        ui.label(egui::RichText::new("VERIFICATION CODE").color(MINT).monospace());
-                        ui.label(egui::RichText::new(prompt.check.display()).size(40.0).monospace().strong());
-                        // Local text: whether the commitment round ran.
-                        let notice = egui::RichText::new(prompt.check.protection_notice()).monospace();
-                        ui.label(if prompt.check.protection == clipsync_core::SasProtection::Committed {
-                            notice.weak()
-                        } else {
-                            notice.color(REDUCED).strong()
-                        });
-                        ui.label(format!("Check that {peer} shows the same code."));
-                        ui.label("Confirm only if both devices show the same code.");
-                        ui.horizontal(|ui| {
-                            if ui.button(SAS_CONFIRM_LABEL).clicked() {
-                                decision = Some(SasDecision::Confirmed);
-                            }
-                            if ui.button(SAS_CANCEL_LABEL).clicked() {
-                                decision = Some(SasDecision::Rejected);
-                            }
-                        });
-                    });
-                if let Some(decision) = decision {
-                    self.answer_sas(decision);
-                }
-                ui.add_space(12.0);
-            }
+            self.show_verification_prompt(ui);
 
             if let Some(code) = &self.pairing_code {
                 if self.status.room_id.is_none() && self.sas_prompt.is_none() {
@@ -274,42 +240,110 @@ impl DesktopApp {
                 }
             }
 
-            if self.status.room_id.is_none() {
-                if ui
-                    .add_enabled(!self.busy, egui::Button::new("Create room").min_size(egui::vec2(180.0, 36.0)))
-                    .clicked()
-                {
-                    self.start_create();
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.join_code)
-                            .hint_text("Join code")
-                            .desired_width(160.0)
-                            .font(egui::TextStyle::Monospace),
-                    );
-                    if ui
-                        .add_enabled(!self.busy, egui::Button::new("Join").min_size(egui::vec2(80.0, 32.0)))
-                        .clicked()
-                    {
-                        self.start_join();
-                    }
-                });
-            } else {
-                ui.label("Clipboard sync runs in the login daemon. Copy on this computer or a paired device.");
-                if !self.status.daemon && ui.button("Start background sync").clicked() {
-                    if let Err(e) = clipsync_daemon::install_and_start(&self.core.store.paths) {
-                        self.error = Some(e.to_string());
-                    }
-                }
-            }
+            self.show_pairing_controls(ui);
 
             if let Some(err) = &self.error {
                 ui.add_space(12.0);
                 ui.colored_label(egui::Color32::from_rgb(255, 115, 102), err);
             }
         });
+    }
+
+    fn show_verification_prompt(&mut self, ui: &mut egui::Ui) {
+        if let Some(prompt) = &self.sas_prompt {
+            // The relay chose this name: keep bidi and control characters
+            // inert, and keep it out of the code's label.
+            let peer = if prompt.check.peer_device_name.is_empty() {
+                "the other device".to_owned()
+            } else {
+                // Quoted, so the name reads as a name and not as a line
+                // of its own.
+                format!(
+                    "\"{}\"",
+                    sanitize_untrusted(&prompt.check.peer_device_name, MAX_PEER_NAME_COLUMNS)
+                )
+            };
+            let mut decision = None;
+            egui::Frame::NONE
+                .fill(PANEL)
+                .corner_radius(16.0)
+                .inner_margin(16.0)
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("VERIFICATION CODE")
+                            .color(MINT)
+                            .monospace(),
+                    );
+                    ui.label(
+                        egui::RichText::new(prompt.check.display())
+                            .size(40.0)
+                            .monospace()
+                            .strong(),
+                    );
+                    // Local text: whether the commitment round ran.
+                    let notice = egui::RichText::new(prompt.check.protection_notice()).monospace();
+                    ui.label(
+                        if prompt.check.protection == clipsync_core::SasProtection::Committed {
+                            notice.weak()
+                        } else {
+                            notice.color(REDUCED).strong()
+                        },
+                    );
+                    ui.label(format!("Check that {peer} shows the same code."));
+                    ui.label("Confirm only if both devices show the same code.");
+                    ui.horizontal(|ui| {
+                        if ui.button(SAS_CONFIRM_LABEL).clicked() {
+                            decision = Some(SasDecision::Confirmed);
+                        }
+                        if ui.button(SAS_CANCEL_LABEL).clicked() {
+                            decision = Some(SasDecision::Rejected);
+                        }
+                    });
+                });
+            if let Some(decision) = decision {
+                self.answer_sas(decision);
+            }
+            ui.add_space(12.0);
+        }
+    }
+
+    fn show_pairing_controls(&mut self, ui: &mut egui::Ui) {
+        if self.status.room_id.is_none() {
+            if ui
+                .add_enabled(
+                    !self.busy,
+                    egui::Button::new("Create room").min_size(egui::vec2(180.0, 36.0)),
+                )
+                .clicked()
+            {
+                self.start_create();
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.join_code)
+                        .hint_text("Join code")
+                        .desired_width(160.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                if ui
+                    .add_enabled(
+                        !self.busy,
+                        egui::Button::new("Join").min_size(egui::vec2(80.0, 32.0)),
+                    )
+                    .clicked()
+                {
+                    self.start_join();
+                }
+            });
+        } else {
+            ui.label("Clipboard sync runs in the login daemon. Copy on this computer or a paired device.");
+            if !self.status.daemon && ui.button("Start background sync").clicked() {
+                if let Err(e) = clipsync_daemon::install_and_start(&self.core.store.paths) {
+                    self.error = Some(e.to_string());
+                }
+            }
+        }
     }
 }
 
