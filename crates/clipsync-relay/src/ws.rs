@@ -20,12 +20,14 @@ use tracing::{debug, warn};
 
 use clipsync_protocol::{
     AckStatus, ClientRole, ControlMessage, DeviceId, DeviceRole, ErrorBody, ItemKind, MessageId,
-    PeerInfo, QueuedEnvelope, Timestamp, FRAME_HARD_CAP,
+    PairingSessionId, PeerInfo, QueuedEnvelope, RoomId, RoutingHeader, Timestamp, FRAME_HARD_CAP,
 };
 
-use crate::auth::verify_token;
+use crate::auth::{verify_token, TokenClaims};
 use crate::connection_limits::{ConnectionRefused, ConnectionSlot};
-use crate::state::{LiveConnection, MemberRegistration, PendingSpake, RoomPresence};
+use crate::state::{
+    LiveConnection, MemberRegistration, PairingSession, PendingSpake, RoomPresence,
+};
 use crate::RelayState;
 
 /// Outbound messages queued per socket before senders wait for its writer.
@@ -522,118 +524,17 @@ async fn handle_control_from(
             token,
             pairing_session_id,
         } => {
-            if ctx.is_some() {
-                return Err("hello already received".into());
-            }
-            if protocol_version != clipsync_protocol::PROTOCOL_VERSION {
-                return Err("unsupported protocol version".into());
-            }
-            let token = if token.is_empty() {
-                token_q.unwrap_or("").to_string()
-            } else {
-                token
+            let hello = HelloRequest {
+                protocol_version,
+                device_id,
+                device_name,
+                os,
+                role,
+                room_id,
+                token,
+                pairing_session_id,
             };
-            let claims =
-                verify_token(&state.config.token_secret, &token).map_err(|e| e.to_string())?;
-            if claims.did != device_id {
-                return Err("token device mismatch".into());
-            }
-            if let Some(rid) = &room_id {
-                if *rid != claims.rid {
-                    return Err("token room mismatch".into());
-                }
-            }
-            if claims.typ == "pair"
-                && pairing_session_id
-                    .as_ref()
-                    .is_some_and(|sid| Some(sid.as_str()) != claims.sid.as_deref())
-            {
-                return Err("token pairing session mismatch".into());
-            }
-            let mut conn = ConnCtx {
-                device_id: device_id.as_str().to_string(),
-                room_id: claims.rid.as_str().to_string(),
-                pairing_sid: if claims.typ == "pair" {
-                    claims.sid.clone()
-                } else {
-                    None
-                },
-                device_role: claims.role,
-                pairing_side: None,
-                client,
-                member_conn: None,
-                presence: None,
-                pairing_deadline: None,
-                _live: state.live_connection(),
-            };
-            if claims.typ == "pair" {
-                let arrival = register_pairing_connection(state, &mut conn, tx, role)?;
-                // A session already past its expiry has no time left.
-                let remaining =
-                    Duration::try_from(arrival.expires_at - Timestamp::now()).unwrap_or_default();
-                conn.pairing_deadline = Some(tokio::time::Instant::now() + remaining);
-                let hello_ok = ControlMessage::HelloOk {
-                    room_id: claims.rid.clone(),
-                    peer_online: false,
-                    peers: Vec::new(),
-                    queued_text: None,
-                    device_token: None,
-                };
-                // Nothing in `hello` waits for queue space: it runs before the
-                // socket's context exists, so it must never stall (see
-                // `read_loop`). A client that reads has an empty queue here.
-                try_send_msg(tx, &hello_ok);
-                if let Some((creator, device)) = arrival.joined {
-                    try_send_msg(&creator, &ControlMessage::PeerJoined { device });
-                }
-                for pending in &arrival.pending {
-                    try_send_msg(tx, pending);
-                }
-            } else {
-                conn.member_conn =
-                    Some(state.register_conn(&conn.room_id, &conn.device_id, tx.clone())?);
-                conn.presence = Some(RoomPresence::new(state, &conn.room_id));
-                let peers: Vec<PeerInfo> = state
-                    .peer_ids(&conn.room_id, &conn.device_id)
-                    .into_iter()
-                    .filter_map(|id| {
-                        let room = state.room(&conn.room_id)?;
-                        let mut info = room.devices.get(&id)?.info.clone();
-                        info.online = state.is_online(&conn.room_id, &id);
-                        Some(info)
-                    })
-                    .collect();
-                let peer_online = peers.iter().any(|p| p.online);
-                let queued = state.take_queue(&conn.room_id, &conn.device_id);
-                let hello_ok = ControlMessage::HelloOk {
-                    room_id: claims.rid.clone(),
-                    peer_online,
-                    peers: peers.clone(),
-                    queued_text: queued,
-                    device_token: None,
-                };
-                try_send_msg(tx, &hello_ok);
-                let joined = ControlMessage::PeerJoined {
-                    device: PeerInfo {
-                        device_id: device_id.clone(),
-                        device_name,
-                        os,
-                        role: claims.role,
-                        online: true,
-                    },
-                };
-                fanout_except_now(state, &conn.room_id, &conn.device_id, &joined);
-                state.webhook_spawn(serde_json::json!({
-                    "type": "device.joined",
-                    "room_id": conn.room_id,
-                    "device_id": conn.device_id,
-                    "item_kind": null,
-                    "status": "ok",
-                    "ts": Timestamp::now().to_rfc3339(),
-                }));
-            }
-            *ctx = Some(conn);
-            Ok(())
+            accept_hello(state, tx, ctx, hello, token_q, client)
         }
         ControlMessage::Ping { ts } => {
             reply(tx, is_member(ctx), &ControlMessage::Pong { ts }).await;
@@ -653,82 +554,7 @@ async fn handle_control_from(
             ciphertext,
         } => {
             let c = member_ctx(state, ctx)?;
-            if routing.item_kind != ItemKind::Text {
-                return Err("text envelope item_kind mismatch".into());
-            }
-            let peers = state.peer_ids(&c.room_id, &c.device_id);
-            if peers.is_empty() {
-                send_msg(
-                    tx,
-                    &ControlMessage::Ack {
-                        message_id: routing.message_id.clone(),
-                        transfer_id: Some(routing.transfer_id.clone()),
-                        status: AckStatus::PeerOffline,
-                        detail: None,
-                    },
-                )
-                .await;
-                return Ok(());
-            }
-            let mut any_online = false;
-            let mut any_queued = false;
-            let env = ControlMessage::TextEnvelope {
-                routing: routing.clone(),
-                nonce: nonce.clone(),
-                ciphertext: ciphertext.clone(),
-            };
-            let encoded = env.encode().ok();
-            for peer in &peers {
-                let online = match &encoded {
-                    Some(s) => deliver(state, &c.room_id, peer, WsOut::Text(s.clone())).await,
-                    None => state.is_online(&c.room_id, peer),
-                };
-                if online {
-                    any_online = true;
-                } else {
-                    any_queued |= state.queue_text(
-                        &c.room_id,
-                        peer,
-                        QueuedEnvelope {
-                            routing: routing.clone(),
-                            nonce: nonce.clone(),
-                            ciphertext: ciphertext.clone(),
-                        },
-                        routing.expires_at,
-                        c.client,
-                    );
-                }
-            }
-            let (status, detail) = if any_online {
-                (AckStatus::Delivered, None)
-            } else if any_queued {
-                (AckStatus::Accepted, None)
-            } else {
-                (
-                    AckStatus::PeerOffline,
-                    Some("the relay's offline queue is full for this sender".into()),
-                )
-            };
-            send_msg(
-                tx,
-                &ControlMessage::Ack {
-                    message_id: routing.message_id,
-                    transfer_id: Some(routing.transfer_id),
-                    status,
-                    detail,
-                },
-            )
-            .await;
-            state.webhook_spawn(serde_json::json!({
-                "type": "clip.received",
-                "room_id": c.room_id,
-                "device_id": c.device_id,
-                "item_kind": "text",
-                "encrypted_size": ciphertext.len(),
-                "status": "ok",
-                "ts": Timestamp::now().to_rfc3339(),
-            }));
-            Ok(())
+            forward_text_envelope(state, c, tx, routing, nonce, ciphertext).await
         }
         ControlMessage::Manifest { ref routing, .. } => {
             let c = member_ctx(state, ctx)?;
@@ -810,6 +636,256 @@ async fn handle_control_from(
     }
 }
 
+struct HelloRequest {
+    protocol_version: u16,
+    device_id: DeviceId,
+    device_name: String,
+    os: String,
+    role: ClientRole,
+    room_id: Option<RoomId>,
+    token: String,
+    pairing_session_id: Option<PairingSessionId>,
+}
+
+fn accept_hello(
+    state: &Arc<RelayState>,
+    tx: &mpsc::Sender<WsOut>,
+    ctx: &mut Option<ConnCtx>,
+    hello: HelloRequest,
+    token_q: Option<&str>,
+    client: IpAddr,
+) -> Result<(), String> {
+    let HelloRequest {
+        protocol_version,
+        device_id,
+        device_name,
+        os,
+        role,
+        room_id,
+        token,
+        pairing_session_id,
+    } = hello;
+    if ctx.is_some() {
+        return Err("hello already received".into());
+    }
+    if protocol_version != clipsync_protocol::PROTOCOL_VERSION {
+        return Err("unsupported protocol version".into());
+    }
+    let token = if token.is_empty() {
+        token_q.unwrap_or("").to_string()
+    } else {
+        token
+    };
+    let claims = verify_token(&state.config.token_secret, &token).map_err(|e| e.to_string())?;
+    if claims.did != device_id {
+        return Err("token device mismatch".into());
+    }
+    if let Some(rid) = &room_id {
+        if *rid != claims.rid {
+            return Err("token room mismatch".into());
+        }
+    }
+    if claims.typ == "pair"
+        && pairing_session_id
+            .as_ref()
+            .is_some_and(|sid| Some(sid.as_str()) != claims.sid.as_deref())
+    {
+        return Err("token pairing session mismatch".into());
+    }
+    let mut conn = ConnCtx {
+        device_id: device_id.as_str().to_string(),
+        room_id: claims.rid.as_str().to_string(),
+        pairing_sid: if claims.typ == "pair" {
+            claims.sid.clone()
+        } else {
+            None
+        },
+        device_role: claims.role,
+        pairing_side: None,
+        client,
+        member_conn: None,
+        presence: None,
+        pairing_deadline: None,
+        _live: state.live_connection(),
+    };
+    if claims.typ == "pair" {
+        greet_pairing_connection(state, &mut conn, tx, role, &claims.rid)?;
+    } else {
+        greet_member_connection(state, &mut conn, tx, &claims, device_id, device_name, os)?;
+    }
+    *ctx = Some(conn);
+    Ok(())
+}
+
+fn greet_pairing_connection(
+    state: &RelayState,
+    conn: &mut ConnCtx,
+    tx: &mpsc::Sender<WsOut>,
+    role: ClientRole,
+    room_id: &RoomId,
+) -> Result<(), String> {
+    let arrival = register_pairing_connection(state, conn, tx, role)?;
+    // A session already past its expiry has no time left.
+    let remaining = Duration::try_from(arrival.expires_at - Timestamp::now()).unwrap_or_default();
+    conn.pairing_deadline = Some(tokio::time::Instant::now() + remaining);
+    let hello_ok = ControlMessage::HelloOk {
+        room_id: room_id.clone(),
+        peer_online: false,
+        peers: Vec::new(),
+        queued_text: None,
+        device_token: None,
+    };
+    // Nothing in `hello` waits for queue space: it runs before the
+    // socket's context exists, so it must never stall (see
+    // `read_loop`). A client that reads has an empty queue here.
+    try_send_msg(tx, &hello_ok);
+    if let Some((creator, device)) = arrival.joined {
+        try_send_msg(&creator, &ControlMessage::PeerJoined { device });
+    }
+    for pending in &arrival.pending {
+        try_send_msg(tx, pending);
+    }
+    Ok(())
+}
+
+fn greet_member_connection(
+    state: &Arc<RelayState>,
+    conn: &mut ConnCtx,
+    tx: &mpsc::Sender<WsOut>,
+    claims: &TokenClaims,
+    device_id: DeviceId,
+    device_name: String,
+    os: String,
+) -> Result<(), String> {
+    conn.member_conn = Some(state.register_conn(&conn.room_id, &conn.device_id, tx.clone())?);
+    conn.presence = Some(RoomPresence::new(state, &conn.room_id));
+    let peers: Vec<PeerInfo> = state
+        .peer_ids(&conn.room_id, &conn.device_id)
+        .into_iter()
+        .filter_map(|id| {
+            let room = state.room(&conn.room_id)?;
+            let mut info = room.devices.get(&id)?.info.clone();
+            info.online = state.is_online(&conn.room_id, &id);
+            Some(info)
+        })
+        .collect();
+    let peer_online = peers.iter().any(|p| p.online);
+    let queued = state.take_queue(&conn.room_id, &conn.device_id);
+    let hello_ok = ControlMessage::HelloOk {
+        room_id: claims.rid.clone(),
+        peer_online,
+        peers: peers.clone(),
+        queued_text: queued,
+        device_token: None,
+    };
+    try_send_msg(tx, &hello_ok);
+    let joined = ControlMessage::PeerJoined {
+        device: PeerInfo {
+            device_id,
+            device_name,
+            os,
+            role: claims.role,
+            online: true,
+        },
+    };
+    fanout_except_now(state, &conn.room_id, &conn.device_id, &joined);
+    state.webhook_spawn(serde_json::json!({
+        "type": "device.joined",
+        "room_id": conn.room_id,
+        "device_id": conn.device_id,
+        "item_kind": null,
+        "status": "ok",
+        "ts": Timestamp::now().to_rfc3339(),
+    }));
+    Ok(())
+}
+
+async fn forward_text_envelope(
+    state: &Arc<RelayState>,
+    c: &ConnCtx,
+    tx: &mpsc::Sender<WsOut>,
+    routing: RoutingHeader,
+    nonce: String,
+    ciphertext: String,
+) -> Result<(), String> {
+    if routing.item_kind != ItemKind::Text {
+        return Err("text envelope item_kind mismatch".into());
+    }
+    let peers = state.peer_ids(&c.room_id, &c.device_id);
+    if peers.is_empty() {
+        send_msg(
+            tx,
+            &ControlMessage::Ack {
+                message_id: routing.message_id.clone(),
+                transfer_id: Some(routing.transfer_id.clone()),
+                status: AckStatus::PeerOffline,
+                detail: None,
+            },
+        )
+        .await;
+        return Ok(());
+    }
+    let mut any_online = false;
+    let mut any_queued = false;
+    let env = ControlMessage::TextEnvelope {
+        routing: routing.clone(),
+        nonce: nonce.clone(),
+        ciphertext: ciphertext.clone(),
+    };
+    let encoded = env.encode().ok();
+    for peer in &peers {
+        let online = match &encoded {
+            Some(s) => deliver(state, &c.room_id, peer, WsOut::Text(s.clone())).await,
+            None => state.is_online(&c.room_id, peer),
+        };
+        if online {
+            any_online = true;
+        } else {
+            any_queued |= state.queue_text(
+                &c.room_id,
+                peer,
+                QueuedEnvelope {
+                    routing: routing.clone(),
+                    nonce: nonce.clone(),
+                    ciphertext: ciphertext.clone(),
+                },
+                routing.expires_at,
+                c.client,
+            );
+        }
+    }
+    let (status, detail) = if any_online {
+        (AckStatus::Delivered, None)
+    } else if any_queued {
+        (AckStatus::Accepted, None)
+    } else {
+        (
+            AckStatus::PeerOffline,
+            Some("the relay's offline queue is full for this sender".into()),
+        )
+    };
+    send_msg(
+        tx,
+        &ControlMessage::Ack {
+            message_id: routing.message_id,
+            transfer_id: Some(routing.transfer_id),
+            status,
+            detail,
+        },
+    )
+    .await;
+    state.webhook_spawn(serde_json::json!({
+        "type": "clip.received",
+        "room_id": c.room_id,
+        "device_id": c.device_id,
+        "item_kind": "text",
+        "encrypted_size": ciphertext.len(),
+        "status": "ok",
+        "ts": Timestamp::now().to_rfc3339(),
+    }));
+    Ok(())
+}
+
 async fn forward_pairing_or_peer(
     state: &Arc<RelayState>,
     c: &ConnCtx,
@@ -817,117 +893,9 @@ async fn forward_pairing_or_peer(
     msg: ControlMessage,
 ) -> Result<(), String> {
     if let Some(sid) = &c.pairing_sid {
-        let side = c
-            .pairing_side
-            .ok_or("authenticated pairing hello required")?;
-        let message_sid = match &msg {
-            ControlMessage::Spake2Commit {
-                pairing_session_id, ..
-            }
-            | ControlMessage::Spake2Msg {
-                pairing_session_id, ..
-            }
-            | ControlMessage::KeyConfirm {
-                pairing_session_id, ..
-            }
-            | ControlMessage::DeviceBind {
-                pairing_session_id, ..
-            } => pairing_session_id,
-            _ => return Err("unexpected pairing frame".into()),
-        };
-        if message_sid.as_str() != sid {
-            return Err("pairing frame session mismatch".into());
-        }
-        let senders = {
-            let mut session = state.pairing_mut(sid).ok_or("unknown pairing session")?;
-            if session.room_id.as_str() != c.room_id {
-                return Err("pairing room mismatch".into());
-            }
-            if session.expires_at < Timestamp::now() {
-                session.clear_pending();
-                return Err("pairing expired".into());
-            }
-            if session.completed {
-                return Err("pairing completed".into());
-            }
-            if !session.pairing_senders[side]
-                .as_ref()
-                .is_some_and(|sender| sender.same_channel(tx))
-            {
-                return Err("pairing connection replaced".into());
-            }
-            let peer_online = session.pairing_senders[1 - side]
-                .as_ref()
-                .is_some_and(|sender| !sender.is_closed());
-            if let ControlMessage::Spake2Commit { commitment, .. } = &msg {
-                if side != JOINER_SIDE {
-                    return Err("only the joiner sends a pairing commitment".into());
-                }
-                if commitment.len() > PAIRING_COMMIT_MAX_BYTES {
-                    return Err("pairing commitment too large".into());
-                }
-                if !peer_online {
-                    match &session.pending_commit[side] {
-                        Some(first) if first != commitment => {
-                            return Err("pairing commitment already pending".into())
-                        }
-                        Some(_) => {}
-                        None => session.pending_commit[side] = Some(commitment.clone()),
-                    }
-                    return Ok(());
-                }
-            }
-            if let ControlMessage::Spake2Msg {
-                message,
-                after_commitment,
-                ..
-            } = &msg
-            {
-                if message.len() > PAIRING_SPAKE_MAX_BYTES {
-                    return Err("pairing SPAKE message too large".into());
-                }
-                if !peer_online {
-                    let spake = PendingSpake {
-                        message: message.clone(),
-                        after_commitment: *after_commitment,
-                    };
-                    match &session.pending_spake[side] {
-                        Some(first) if *first != spake => {
-                            return Err("pairing SPAKE already pending".into())
-                        }
-                        Some(_) => {}
-                        None => session.pending_spake[side] = Some(spake),
-                    }
-                    return Ok(());
-                }
-            }
-            session.pairing_senders.clone()
-        };
-        if let Some(peer) = &senders[1 - side] {
-            send_msg(peer, &msg).await;
-        }
-        if matches!(msg, ControlMessage::DeviceBind { .. }) {
-            if let Some((owner_tok, member_tok, room_id, _, _)) =
-                state.complete_pairing_bound(sid, Some(&c.room_id))
-            {
-                for (sender, device_token, role) in [
-                    (&senders[0], owner_tok, DeviceRole::Owner),
-                    (&senders[1], member_tok, DeviceRole::Member),
-                ] {
-                    if let Some(sender) = sender {
-                        send_msg(
-                            sender,
-                            &ControlMessage::PairingComplete {
-                                room_id: room_id.clone(),
-                                epoch: 1,
-                                device_token,
-                                role,
-                            },
-                        )
-                        .await;
-                    }
-                }
-            }
+        let side = pairing_frame_side(c, sid, &msg)?;
+        if let Some(senders) = prepare_pairing_delivery(state, c, tx, sid, side, &msg)? {
+            deliver_pairing_frame(state, c, sid, side, &msg, senders).await;
         }
         return Ok(());
     }
@@ -941,6 +909,156 @@ async fn forward_pairing_or_peer(
     }
     fanout_except(state, &c.room_id, &c.device_id, &msg).await;
     Ok(())
+}
+
+fn pairing_frame_side(c: &ConnCtx, sid: &str, msg: &ControlMessage) -> Result<usize, String> {
+    let side = c
+        .pairing_side
+        .ok_or("authenticated pairing hello required")?;
+    let message_sid = match msg {
+        ControlMessage::Spake2Commit {
+            pairing_session_id, ..
+        }
+        | ControlMessage::Spake2Msg {
+            pairing_session_id, ..
+        }
+        | ControlMessage::KeyConfirm {
+            pairing_session_id, ..
+        }
+        | ControlMessage::DeviceBind {
+            pairing_session_id, ..
+        } => pairing_session_id,
+        _ => return Err("unexpected pairing frame".into()),
+    };
+    if message_sid.as_str() != sid {
+        return Err("pairing frame session mismatch".into());
+    }
+    Ok(side)
+}
+
+type PairingSenders = [Option<mpsc::Sender<WsOut>>; 2];
+
+/// Decide under the session lock whether to retain this frame or forward it.
+/// Clone the senders before releasing the lock; no async delivery holds it.
+fn prepare_pairing_delivery(
+    state: &RelayState,
+    c: &ConnCtx,
+    tx: &mpsc::Sender<WsOut>,
+    sid: &str,
+    side: usize,
+    msg: &ControlMessage,
+) -> Result<Option<PairingSenders>, String> {
+    let mut session = state.pairing_mut(sid).ok_or("unknown pairing session")?;
+    if session.room_id.as_str() != c.room_id {
+        return Err("pairing room mismatch".into());
+    }
+    if session.expires_at < Timestamp::now() {
+        session.clear_pending();
+        return Err("pairing expired".into());
+    }
+    if session.completed {
+        return Err("pairing completed".into());
+    }
+    if !session.pairing_senders[side]
+        .as_ref()
+        .is_some_and(|sender| sender.same_channel(tx))
+    {
+        return Err("pairing connection replaced".into());
+    }
+    let peer_online = session.pairing_senders[1 - side]
+        .as_ref()
+        .is_some_and(|sender| !sender.is_closed());
+    if retain_pairing_frame(&mut session, side, peer_online, msg)? {
+        return Ok(None);
+    }
+    Ok(Some(session.pairing_senders.clone()))
+}
+
+fn retain_pairing_frame(
+    session: &mut PairingSession,
+    side: usize,
+    peer_online: bool,
+    msg: &ControlMessage,
+) -> Result<bool, String> {
+    if let ControlMessage::Spake2Commit { commitment, .. } = msg {
+        if side != JOINER_SIDE {
+            return Err("only the joiner sends a pairing commitment".into());
+        }
+        if commitment.len() > PAIRING_COMMIT_MAX_BYTES {
+            return Err("pairing commitment too large".into());
+        }
+        if !peer_online {
+            match &session.pending_commit[side] {
+                Some(first) if first != commitment => {
+                    return Err("pairing commitment already pending".into())
+                }
+                Some(_) => {}
+                None => session.pending_commit[side] = Some(commitment.clone()),
+            }
+            return Ok(true);
+        }
+    }
+    if let ControlMessage::Spake2Msg {
+        message,
+        after_commitment,
+        ..
+    } = msg
+    {
+        if message.len() > PAIRING_SPAKE_MAX_BYTES {
+            return Err("pairing SPAKE message too large".into());
+        }
+        if !peer_online {
+            let spake = PendingSpake {
+                message: message.clone(),
+                after_commitment: *after_commitment,
+            };
+            match &session.pending_spake[side] {
+                Some(first) if *first != spake => {
+                    return Err("pairing SPAKE already pending".into())
+                }
+                Some(_) => {}
+                None => session.pending_spake[side] = Some(spake),
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn deliver_pairing_frame(
+    state: &RelayState,
+    c: &ConnCtx,
+    sid: &str,
+    side: usize,
+    msg: &ControlMessage,
+    senders: PairingSenders,
+) {
+    if let Some(peer) = &senders[1 - side] {
+        send_msg(peer, msg).await;
+    }
+    if matches!(msg, ControlMessage::DeviceBind { .. }) {
+        if let Some((owner_tok, member_tok, room_id, _, _)) =
+            state.complete_pairing_bound(sid, Some(&c.room_id))
+        {
+            for (sender, device_token, role) in [
+                (&senders[0], owner_tok, DeviceRole::Owner),
+                (&senders[1], member_tok, DeviceRole::Member),
+            ] {
+                if let Some(sender) = sender {
+                    send_msg(
+                        sender,
+                        &ControlMessage::PairingComplete {
+                            room_id: room_id.clone(),
+                            epoch: 1,
+                            device_token,
+                            role,
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+    }
 }
 
 async fn forward_binary(
