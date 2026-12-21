@@ -5,6 +5,23 @@
 
 uniffi::setup_scaffolding!();
 
+#[cfg(target_os = "android")]
+mod android_tls {
+    use jni::errors::ThrowRuntimeExAndDefault;
+    use jni::objects::{JClass, JObject};
+    use jni::{jni_mangle, EnvUnowned};
+
+    #[jni_mangle("dev.clipsync.app.ClipSyncApp")]
+    pub fn initPlatformVerifier<'caller>(
+        mut env: EnvUnowned<'caller>,
+        _class: JClass<'caller>,
+        context: JObject<'caller>,
+    ) {
+        env.with_env(|env| rustls_platform_verifier::android::init_with_env(env, context))
+            .resolve::<ThrowRuntimeExAndDefault>();
+    }
+}
+
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
