@@ -312,7 +312,7 @@ pub async fn begin_create_room(
     };
     let security = clipsync_transport::check_relay_url(&cfg.relay_url)?;
     let url = format!("{}/v1/pairing/create", cfg.relay_url.trim_end_matches('/'));
-    let resp = http_client(security)
+    let resp = http_client(security)?
         .post(&url)
         .json(&req)
         .send()
@@ -404,7 +404,7 @@ where
     };
     let security = clipsync_transport::check_relay_url(&cfg.relay_url)?;
     let url = format!("{}/v1/pairing/join", cfg.relay_url.trim_end_matches('/'));
-    let resp = http_client(security)
+    let resp = http_client(security)?
         .post(&url)
         .json(&req)
         .send()

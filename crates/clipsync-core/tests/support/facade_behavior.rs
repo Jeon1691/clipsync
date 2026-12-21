@@ -526,3 +526,45 @@ fn doctor_preserves_bad_metadata_and_reports_private_clipboard_caps_and_health_f
         assert!(!error.contains("doctor-private-token"));
     });
 }
+
+#[tokio::test]
+async fn relay_health_is_a_single_read_only_request_and_does_not_follow_redirects() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let redirected = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&redirected);
+    let app = axum::Router::new()
+        .route(
+            "/healthz",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::TEMPORARY_REDIRECT,
+                    [(axum::http::header::LOCATION, "/other")],
+                )
+            }),
+        )
+        .route(
+            "/other",
+            axum::routing::get(move || async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+    let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let temp = tempfile::tempdir().unwrap();
+    let app = crate::App::open_from(crate::AppPaths::from_root(temp.path().to_path_buf())).unwrap();
+    app.config_set("relay_url", &format!("http://{address}"))
+        .unwrap();
+    assert!(app
+        .relay_health()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("does not follow"));
+    assert_eq!(redirected.load(Ordering::SeqCst), 0);
+    assert!(app.room_list().unwrap().is_empty());
+    serving.abort();
+}

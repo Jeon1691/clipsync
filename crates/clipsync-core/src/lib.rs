@@ -24,7 +24,7 @@ pub use engine::{
     SyncHandle,
 };
 pub use envelope::EnvelopeRejection;
-pub use error::{CoreError, ExitCode};
+pub use error::{format_error, CoreError, ExitCode};
 pub use pairing::{
     begin_create_room, create_room, display_sas, join_room, leave_room, normalize_sas,
     parse_protection, parse_sas, protection_name, protection_notice, PendingCreate, RoomOffer,
@@ -344,6 +344,22 @@ impl App {
         Ok(())
     }
 
+    /// Read-only health request using the same native TLS policy as pairing.
+    pub async fn relay_health(&self) -> Result<u16, CoreError> {
+        let cfg = self.store.load_config()?;
+        let response = relay_health_response(&cfg.relay_url).await?;
+        if let Some(error) = relay_redirect_error(&response) {
+            return Err(CoreError::Message(error));
+        }
+        let status = response.status();
+        if !status.is_success() {
+            return Err(CoreError::Message(format!(
+                "relay health endpoint returned {status}"
+            )));
+        }
+        Ok(status.as_u16())
+    }
+
     pub async fn doctor(&self) -> Result<serde_json::Value, CoreError> {
         let clip = SystemClipboard::open().ok();
         let info = clip.as_ref().map(|c| c.info().clone());
@@ -488,7 +504,9 @@ fn checked_relay_url(url: &str) -> Result<String, CoreError> {
 }
 
 /// HTTP client for a relay URL that `security` says passed the relay policy.
-pub(crate) fn http_client(security: clipsync_transport::RelaySecurity) -> reqwest::Client {
+pub(crate) fn http_client(
+    security: clipsync_transport::RelaySecurity,
+) -> Result<reqwest::Client, CoreError> {
     use clipsync_transport::RelaySecurity;
     let builder = reqwest::Client::builder()
         .user_agent(concat!("clipsync-cli/", env!("CARGO_PKG_VERSION")))
@@ -503,8 +521,7 @@ pub(crate) fn http_client(security: clipsync_transport::RelaySecurity) -> reqwes
         // settings would carry it off this machine.
         RelaySecurity::Loopback | RelaySecurity::InsecureOptIn => builder.no_proxy(),
     };
-    let builder = clipsync_transport::configure_reqwest(builder).expect("tls config");
-    builder.build().expect("http client")
+    Ok(clipsync_transport::configure_reqwest(builder)?.build()?)
 }
 
 /// An actionable error for a relay response that tried to redirect.
@@ -524,22 +541,23 @@ pub(crate) fn relay_redirect_error(response: &reqwest::Response) -> Option<Strin
     ))
 }
 
-async fn check_relay(url: &str) -> serde_json::Value {
-    let security = match clipsync_transport::check_relay_url(url) {
-        Ok(security) => security,
-        Err(e) => return serde_json::json!({"ok": false, "error": e.to_string()}),
-    };
+async fn relay_health_response(url: &str) -> Result<reqwest::Response, CoreError> {
+    let security = clipsync_transport::check_relay_url(url)?;
     let health = format!("{}/healthz", url.trim_end_matches('/'));
-    match http_client(security).get(&health).send().await {
-        Ok(r) => match relay_redirect_error(&r) {
-            Some(error) => {
-                serde_json::json!({"ok": false, "status": r.status().as_u16(), "error": error})
+    Ok(http_client(security)?.get(&health).send().await?)
+}
+
+async fn check_relay(url: &str) -> serde_json::Value {
+    match relay_health_response(url).await {
+        Ok(response) => {
+            let status = response.status();
+            if let Some(error) = relay_redirect_error(&response) {
+                serde_json::json!({"ok": false, "status": status.as_u16(), "error": error})
+            } else {
+                serde_json::json!({"ok": status.is_success(), "status": status.as_u16()})
             }
-            None => {
-                serde_json::json!({"ok": r.status().is_success(), "status": r.status().as_u16()})
-            }
-        },
-        Err(e) => serde_json::json!({"ok": false, "error": crate::error::format_error(&e)}),
+        }
+        Err(error) => serde_json::json!({"ok": false, "error": crate::error::format_error(&error)}),
     }
 }
 
@@ -694,6 +712,7 @@ mod regression_tests {
             });
             assert!(
                 super::http_client(clipsync_transport::RelaySecurity::Loopback)
+                    .unwrap()
                     .get(format!("http://{address}/healthz"))
                     .send()
                     .await

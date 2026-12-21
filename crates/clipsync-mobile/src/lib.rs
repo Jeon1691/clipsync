@@ -259,6 +259,13 @@ impl ClipSyncClient {
         }))
     }
 
+    /// Validate the configured relay without pairing or sending clipboard data.
+    pub fn check_relay(&self) -> Result<u16, MobileError> {
+        self.rt
+            .block_on(self.app.relay_health())
+            .map_err(|error| MobileError::Message(clipsync_core::format_error(&error)))
+    }
+
     pub fn status(&self) -> Result<MobileStatus, MobileError> {
         let id = self.app.identity()?;
         let cfg = self.app.store.load_config()?;
