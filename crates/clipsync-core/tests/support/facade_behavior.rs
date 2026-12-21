@@ -528,7 +528,7 @@ fn doctor_preserves_bad_metadata_and_reports_private_clipboard_caps_and_health_f
 }
 
 #[tokio::test]
-async fn relay_health_is_a_single_read_only_request_and_does_not_follow_redirects() {
+async fn relay_health_and_doctor_do_not_follow_redirects_or_create_rooms() {
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -563,6 +563,13 @@ async fn relay_health_is_a_single_read_only_request_and_does_not_follow_redirect
         .await
         .unwrap_err()
         .to_string()
+        .contains("does not follow"));
+    let doctor = app.doctor().await.unwrap();
+    assert_eq!(doctor["relay"]["ok"], false);
+    assert_eq!(doctor["relay"]["status"], 307);
+    assert!(doctor["relay"]["error"]
+        .as_str()
+        .unwrap()
         .contains("does not follow"));
     assert_eq!(redirected.load(Ordering::SeqCst), 0);
     assert!(app.room_list().unwrap().is_empty());

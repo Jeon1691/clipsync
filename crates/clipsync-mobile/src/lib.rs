@@ -827,6 +827,59 @@ mod tests {
         client
     }
 
+    #[test]
+    fn native_relay_check_reports_http_status_without_pairing() {
+        use axum::http::{header, HeaderMap, StatusCode};
+        use axum::routing::get;
+
+        let root = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = client_at(
+            root.path(),
+            "relay-health-mobile",
+            1,
+            &format!("http://{address}"),
+        );
+        let listener = {
+            let _runtime = client.rt.enter();
+            tokio::net::TcpListener::from_std(listener).unwrap()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let served = Arc::clone(&calls);
+        let authorized = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = Arc::clone(&authorized);
+        let router = axum::Router::new().route(
+            "/healthz",
+            get(move |headers: HeaderMap| async move {
+                if headers.contains_key(header::AUTHORIZATION) {
+                    observed.store(true, Ordering::SeqCst);
+                }
+                match served.fetch_add(1, Ordering::SeqCst) {
+                    0 => StatusCode::NO_CONTENT,
+                    1 => StatusCode::SERVICE_UNAVAILABLE,
+                    _ => StatusCode::INTERNAL_SERVER_ERROR,
+                }
+            }),
+        );
+        let server = client.rt.spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        assert_eq!(client.check_relay().unwrap(), 204);
+        match client.check_relay().unwrap_err() {
+            MobileError::Message(message) => {
+                assert!(message.contains("relay health endpoint returned 503"))
+            }
+            error => panic!("expected a native relay status error, got {error}"),
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!authorized.load(Ordering::SeqCst));
+        assert!(client.status().unwrap().room_id.is_none());
+        server.abort();
+    }
+
     /// A relay that answers `create` with `expires_at` and then holds the
     /// pairing WebSocket open without a joiner.
     fn scripted_create_relay(client: &ClipSyncClient, expires_at: &'static str) -> String {
