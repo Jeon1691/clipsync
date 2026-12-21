@@ -151,7 +151,7 @@ impl ClipboardItem {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
     let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())
         .ok_or_else(|| ClipboardError::Message("invalid rgba buffer".into()))?;
@@ -174,7 +174,7 @@ pub fn decode_image_limited(bytes: &[u8]) -> Result<image::DynamicImage> {
         .map_err(|e| ClipboardError::Message(e.to_string()))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub fn decode_image_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     let img = decode_image_limited(bytes)?.to_rgba8();
     let (w, h) = img.dimensions();
@@ -397,7 +397,7 @@ mod behavior_tests {
     #[test]
     fn image_codec_preserves_rgba_pixels_and_reports_invalid_inputs() {
         let pixels = [4, 5, 6, 255, 7, 8, 9, 255];
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             let png = encode_png_rgba(2, 1, &pixels).unwrap();
             let (width, height, decoded) = decode_image_rgba(&png).unwrap();

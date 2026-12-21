@@ -109,7 +109,17 @@ pub fn detect_adapter() -> Result<(Box<dyn ClipboardBackend>, AdapterInfo)> {
         Ok((Box::new(headless), info))
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    return Err(ClipboardError::Unavailable(
+        "Android requires the native app clipboard bridge".into(),
+    ));
+
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "android"
+    )))]
     {
         if let Ok(ar) = ArboardClipboard::new() {
             let info = AdapterInfo {
@@ -179,10 +189,10 @@ fn detect_macos_adapter(
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 type NativeFactory = std::sync::Arc<dyn Fn() -> Result<Box<dyn NativeClipboard>> + Send + Sync>;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 trait NativeClipboard {
     fn file_list(&mut self) -> Result<Vec<std::path::PathBuf>>;
     fn image(&mut self) -> Result<arboard::ImageData<'_>>;
@@ -192,7 +202,7 @@ trait NativeClipboard {
     fn put_image(&mut self, image: arboard::ImageData<'_>) -> Result<()>;
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 impl NativeClipboard for arboard::Clipboard {
     fn file_list(&mut self) -> Result<Vec<std::path::PathBuf>> {
         self.get()
@@ -222,14 +232,14 @@ impl NativeClipboard for arboard::Clipboard {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub struct ArboardClipboard {
     // Native handles are still opened and dropped on each worker thread, as
     // arboard Clipboard is not Sync on every supported platform.
     open: NativeFactory,
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 impl ArboardClipboard {
     pub fn new() -> Result<Self> {
         Self::with_factory(std::sync::Arc::new(|| {
@@ -246,12 +256,12 @@ impl ArboardClipboard {
 }
 
 use crate::item::ClipboardItem;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 use crate::item::{decode_image_rgba, encode_png_rgba, FileRef, ImageMime};
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 use async_trait::async_trait;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 #[async_trait]
 impl ClipboardBackend for ArboardClipboard {
     fn name(&self) -> &'static str {
@@ -334,7 +344,7 @@ impl ClipboardBackend for ArboardClipboard {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn load_file_refs(paths: &[std::path::PathBuf]) -> Result<Option<Vec<FileRef>>> {
     let mut files = Vec::new();
     for path in paths {
@@ -365,7 +375,7 @@ fn load_file_refs(paths: &[std::path::PathBuf]) -> Result<Option<Vec<FileRef>>> 
     }
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 pub(crate) fn read_regular_file(path: &std::path::Path) -> Result<Vec<u8>> {
     use clipsync_protocol::FILE_MAX_BYTES;
     use std::io::Read;
@@ -453,7 +463,7 @@ pub fn collect_doctor_tools() -> Vec<(String, bool)> {
         .collect()
 }
 
-#[cfg(all(test, not(target_os = "linux")))]
+#[cfg(all(test, not(any(target_os = "linux", target_os = "android"))))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod native_tests {
     use super::*;
