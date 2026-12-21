@@ -5,6 +5,23 @@
 
 uniffi::setup_scaffolding!();
 
+#[cfg(target_os = "android")]
+mod android_tls {
+    use jni::errors::ThrowRuntimeExAndDefault;
+    use jni::objects::{JClass, JObject};
+    use jni::{jni_mangle, EnvUnowned};
+
+    #[jni_mangle("dev.clipsync.app.ClipSyncApp")]
+    pub fn initPlatformVerifier<'caller>(
+        mut env: EnvUnowned<'caller>,
+        _class: JClass<'caller>,
+        context: JObject<'caller>,
+    ) {
+        env.with_env(|env| rustls_platform_verifier::android::init_with_env(env, context))
+            .resolve::<ThrowRuntimeExAndDefault>();
+    }
+}
+
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -257,6 +274,13 @@ impl ClipSyncClient {
             rt,
             syncing: Mutex::new(false),
         }))
+    }
+
+    /// Validate the configured relay without pairing or sending clipboard data.
+    pub fn check_relay(&self) -> Result<u16, MobileError> {
+        self.rt
+            .block_on(self.app.relay_health())
+            .map_err(|error| MobileError::Message(clipsync_core::format_error(&error)))
     }
 
     pub fn status(&self) -> Result<MobileStatus, MobileError> {
@@ -801,6 +825,55 @@ mod tests {
         cfg.sync.auto_start = false;
         client.app.store.save_config(&cfg).unwrap();
         client
+    }
+
+    #[test]
+    fn native_relay_check_reports_http_status_without_pairing() {
+        use axum::http::{header, HeaderMap, StatusCode};
+        use axum::routing::get;
+
+        let root = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = client_at(
+            root.path(),
+            "relay-health-mobile",
+            1,
+            &format!("http://{address}"),
+        );
+        let listener = {
+            let _runtime = client.rt.enter();
+            tokio::net::TcpListener::from_std(listener).unwrap()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let served = Arc::clone(&calls);
+        let authorized = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = Arc::clone(&authorized);
+        let router = axum::Router::new().route(
+            "/healthz",
+            get(move |headers: HeaderMap| async move {
+                if headers.contains_key(header::AUTHORIZATION) {
+                    observed.store(true, Ordering::SeqCst);
+                }
+                match served.fetch_add(1, Ordering::SeqCst) {
+                    0 => StatusCode::NO_CONTENT,
+                    1 => StatusCode::SERVICE_UNAVAILABLE,
+                    _ => StatusCode::INTERNAL_SERVER_ERROR,
+                }
+            }),
+        );
+        let server = client.rt.spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        assert_eq!(client.check_relay().unwrap(), 204);
+        let MobileError::Message(message) = client.check_relay().unwrap_err();
+        assert!(message.contains("relay health endpoint returned 503"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!authorized.load(Ordering::SeqCst));
+        assert!(client.status().unwrap().room_id.is_none());
+        server.abort();
     }
 
     /// A relay that answers `create` with `expires_at` and then holds the
