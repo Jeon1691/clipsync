@@ -868,12 +868,8 @@ mod tests {
         });
 
         assert_eq!(client.check_relay().unwrap(), 204);
-        match client.check_relay().unwrap_err() {
-            MobileError::Message(message) => {
-                assert!(message.contains("relay health endpoint returned 503"))
-            }
-            error => panic!("expected a native relay status error, got {error}"),
-        }
+        let MobileError::Message(message) = client.check_relay().unwrap_err();
+        assert!(message.contains("relay health endpoint returned 503"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert!(!authorized.load(Ordering::SeqCst));
         assert!(client.status().unwrap().room_id.is_none());
