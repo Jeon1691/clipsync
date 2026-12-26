@@ -108,6 +108,9 @@ fn supported_configuration_keys_roundtrip_and_unknown_keys_do_not_mutate() {
     ] {
         assert!(config.set("sync.direction", value));
         assert_eq!(config.sync.direction, expected);
+        let printed = config.get("sync.direction").unwrap();
+        assert!(config.set("sync.direction", &printed));
+        assert_eq!(config.sync.direction, expected);
         assert_eq!(
             config.get("sync.direction").unwrap(),
             format!("{expected:?}").to_lowercase()

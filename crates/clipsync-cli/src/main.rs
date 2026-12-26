@@ -109,9 +109,8 @@ async fn run(cli: Cli) -> Result<(), CoreError> {
             Ok(())
         }
         Commands::Watch { direction } => {
-            let _ = direction;
             std::env::set_var("CLIPSYNC_NO_DAEMON", "1");
-            run_daemon(None).await
+            clipsync_core::run_daemon_with_direction(None, direction).await
         }
         Commands::Sync(SyncCmd::Pause) => {
             App::open()?.pause().await?;

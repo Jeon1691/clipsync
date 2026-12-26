@@ -20,7 +20,7 @@ use clipsync_daemon::{
 use clipsync_protocol::{
     decode_chunk_frame, envelope_aad, AckStatus, ClientRole, ControlMessage, DeviceId,
     EnvelopeFrame, FileManifest, HandshakeCapabilities, ImageManifest, ItemKind, ManifestPlain,
-    MessageId, PeerInfo, Recipient, RoutingHeader, Timestamp, TransferId,
+    MessageId, PeerInfo, Recipient, RoutingHeader, SyncDirection, Timestamp, TransferId,
     ENVELOPE_VERSION_AUTHENTICATED, ENVELOPE_VERSION_LEGACY, PROTOCOL_VERSION,
 };
 use clipsync_storage::{LocalStore, RoomRecord};
@@ -47,6 +47,14 @@ pub struct SyncHandle {
 }
 
 pub async fn run_daemon(clipboard: Option<SystemClipboard>) -> Result<(), CoreError> {
+    run_daemon_with_direction(clipboard, None).await
+}
+
+/// A foreground direction override lasts across reconnects without changing the saved config.
+pub async fn run_daemon_with_direction(
+    clipboard: Option<SystemClipboard>,
+    direction: Option<SyncDirection>,
+) -> Result<(), CoreError> {
     let store = LocalStore::open()?;
     let _ = crate::App {
         store: store.clone(),
@@ -70,6 +78,7 @@ pub async fn run_daemon(clipboard: Option<SystemClipboard>) -> Result<(), CoreEr
         clipboard,
         handle.clone_inner(),
         shutdown_rx,
+        direction,
     ));
     if let Ok(server) = ipc {
         loop {
@@ -213,6 +222,7 @@ async fn sync_loop(
     clipboard: SystemClipboard,
     handle: SyncHandle,
     mut shutdown: watch::Receiver<bool>,
+    direction: Option<SyncDirection>,
 ) {
     let mut attempt = 0u32;
     loop {
@@ -220,7 +230,7 @@ async fn sync_loop(
             break;
         }
         let started = std::time::Instant::now();
-        match run_session(&store, &clipboard, &handle, &mut shutdown).await {
+        match run_session(&store, &clipboard, &handle, &mut shutdown, direction).await {
             Ok(()) => attempt = 0,
             Err(e) => {
                 warn!(error = %e, "sync session ended");
@@ -241,8 +251,12 @@ async fn run_session(
     clipboard: &SystemClipboard,
     handle: &SyncHandle,
     shutdown: &mut watch::Receiver<bool>,
+    direction: Option<SyncDirection>,
 ) -> Result<(), CoreError> {
     let cfg = store.load_config()?;
+    let direction = direction.unwrap_or(cfg.sync.direction);
+    let send_enabled = cfg.sync.enabled && direction != SyncDirection::ReceiveOnly;
+    let receive_enabled = cfg.sync.enabled && direction != SyncDirection::SendOnly;
     let identity = store.secrets.load_identity()?;
     let room = store.current_room()?;
     let epoch_key = store.load_epoch_key(&room.room_id)?;
@@ -264,7 +278,11 @@ async fn run_session(
     let mut guard = LoopGuard::default();
     let notifier = Notifier::new(cfg.notify.clone());
     let staging = StagingArea::new(store.paths.inbox_dir.clone())?;
-    let mut last_sig = clipboard.signature().await.unwrap_or_else(|_| "0".into());
+    let mut last_sig = if send_enabled {
+        clipboard.signature().await.unwrap_or_else(|_| "0".into())
+    } else {
+        String::new()
+    };
     let mut incoming: HashMap<String, IncomingTransfer> = HashMap::new();
     let mut manifests: HashMap<String, PendingManifest> = HashMap::new();
     let policy = EnvelopePolicy::from_config(&cfg.sync);
@@ -285,7 +303,7 @@ async fn run_session(
         &hello,
         &identity,
         &room,
-        &inbound,
+        receive_enabled.then_some(&inbound),
         clipboard,
         &mut guard,
         handle,
@@ -304,17 +322,11 @@ async fn run_session(
                     return Ok(());
                 }
             }
-            change = wait_for_change(clipboard, &last_sig) => {
+            change = wait_for_change(clipboard, &last_sig), if send_enabled => {
                 match change {
                     Ok((sig, Some(item))) => {
                         last_sig = sig;
                         if handle.paused.load(Ordering::Relaxed) {
-                            continue;
-                        }
-                        if !cfg.sync.enabled {
-                            continue;
-                        }
-                        if matches!(cfg.sync.direction, clipsync_protocol::SyncDirection::ReceiveOnly) {
                             continue;
                         }
                         if guard.is_echo(&item) {
@@ -351,7 +363,7 @@ async fn run_session(
                             &hello,
                             &identity,
                             &room,
-                            &inbound,
+                            receive_enabled.then_some(&inbound),
                             clipboard,
                             &mut guard,
                             handle,
@@ -377,7 +389,7 @@ async fn run_session(
                         let outcome = handshakes.receive(&identity, &room, &bytes);
                         finish_handshake(store, &room, &conn, outcome).await;
                     }
-                    Incoming::Control(ControlMessage::TextEnvelope { routing, nonce, ciphertext }) => {
+                    Incoming::Control(ControlMessage::TextEnvelope { routing, nonce, ciphertext }) if receive_enabled => {
                         if guard.seen_message(routing.message_id.as_str()) {
                             continue;
                         }
@@ -394,7 +406,7 @@ async fn run_session(
                             Err(e) => warn!(error = %e, "text envelope rejected"),
                         }
                     }
-                    Incoming::Control(ControlMessage::Manifest { routing, nonce, ciphertext, .. }) => {
+                    Incoming::Control(ControlMessage::Manifest { routing, nonce, ciphertext, .. }) if receive_enabled => {
                         drop_idle_transfers(&mut incoming, &mut manifests);
                         match inbound.manifest(&routing, &nonce, &ciphertext) {
                             Ok(manifest) => {
@@ -412,7 +424,7 @@ async fn run_session(
                     Incoming::Control(ControlMessage::Error { code, message }) => {
                         warn!(code, message, "relay error");
                     }
-                    Incoming::Binary(buf) => {
+                    Incoming::Binary(buf) if receive_enabled => {
                         drop_idle_transfers(&mut incoming, &mut manifests);
                         match open_pending_chunk(&epoch_key, &manifests, &buf) {
                             Ok((tid, idx, count, pt)) => {
@@ -440,8 +452,7 @@ async fn run_session(
                             Err(e) => debug!(error = %e, "chunk ignored"),
                         }
                     }
-                    Incoming::Pong => {}
-                    Incoming::Control(_) => {}
+                    Incoming::Pong | Incoming::Control(_) | Incoming::Binary(_) => {}
                 }
             }
         }
@@ -867,7 +878,7 @@ async fn apply_hello_ok(
     hello: &ControlMessage,
     identity: &DeviceIdentity,
     room: &RoomRecord,
-    inbound: &Inbound<'_>,
+    inbound: Option<&Inbound<'_>>,
     clipboard: &SystemClipboard,
     guard: &mut LoopGuard,
     handle: &SyncHandle,
@@ -886,7 +897,7 @@ async fn apply_hello_ok(
         return;
     };
     handle.peer_online.store(*peer_online, Ordering::Relaxed);
-    if let Some(q) = queued_text {
+    if let (Some(inbound), Some(q)) = (inbound, queued_text) {
         match inbound.text(&q.routing, &q.nonce, &q.ciphertext) {
             Ok(item) => {
                 apply_remote(

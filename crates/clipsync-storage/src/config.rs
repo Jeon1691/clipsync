@@ -130,12 +130,10 @@ impl AppConfig {
             "sync.legacy_envelopes" => set_bool(&mut self.sync.legacy_envelopes, value),
             "sync.strict_envelopes" => set_bool(&mut self.sync.strict_envelopes, value),
             "sync.direction" => {
-                self.sync.direction = match value {
-                    "both" => SyncDirection::Both,
-                    "send-only" | "send_only" => SyncDirection::SendOnly,
-                    "receive-only" | "receive_only" => SyncDirection::ReceiveOnly,
-                    _ => return false,
+                let Ok(direction) = value.parse() else {
+                    return false;
                 };
+                self.sync.direction = direction;
                 true
             }
             "sync.ttl_secs" => {

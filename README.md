@@ -210,7 +210,7 @@ clipsync room leave --yes
 clipsync room list
 clipsync push [--type auto|text|image|files] [--file <path>...]
 clipsync pull [--copy] [--wait] [--output <dir>]
-clipsync watch
+clipsync watch [--direction both|send-only|receive-only]
 clipsync sync pause|resume
 clipsync daemon start|stop|restart
 clipsync status [--json]

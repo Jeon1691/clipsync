@@ -21,7 +21,7 @@ mod test_relay;
 pub use clipsync_crypto::{SasProtection, SAS_DIGITS};
 pub use engine::{
     oneshot_pull as engine_oneshot_pull, oneshot_push as engine_oneshot_push, run_daemon,
-    SyncHandle,
+    run_daemon_with_direction, SyncHandle,
 };
 pub use envelope::EnvelopeRejection;
 pub use error::{CoreError, ExitCode};

@@ -41,6 +41,20 @@ pub enum SyncDirection {
     ReceiveOnly,
 }
 
+impl std::str::FromStr for SyncDirection {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        // Also accept the compact spellings printed by config get sync.direction.
+        match value {
+            "both" => Ok(Self::Both),
+            "send-only" | "send_only" | "sendonly" => Ok(Self::SendOnly),
+            "receive-only" | "receive_only" | "receiveonly" => Ok(Self::ReceiveOnly),
+            _ => Err("expected both, send-only or receive-only"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientRole {

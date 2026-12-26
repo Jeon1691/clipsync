@@ -418,6 +418,10 @@ impl Drop for Session {
 
 impl Session {
     async fn start(peer: &Peer) -> Self {
+        Self::with_direction(peer, None).await
+    }
+
+    async fn with_direction(peer: &Peer, direction: Option<SyncDirection>) -> Self {
         let clipboard = MockClipboard::new();
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let backend = SystemClipboard::from_backend(
@@ -437,7 +441,7 @@ impl Session {
         let store = peer.app.store.clone();
         let (shutdown, mut receiver) = watch::channel(false);
         let task = tokio::spawn(async move {
-            run_session(&store, &backend, &task_handle, &mut receiver).await
+            run_session(&store, &backend, &task_handle, &mut receiver, direction).await
         });
         let session = Self {
             clipboard,
@@ -544,6 +548,13 @@ async fn paused_disabled_and_receive_only_sessions_do_not_send_local_changes() {
         });
         tokio::time::sleep(Duration::from_millis(650)).await;
         assert!(a.clipboard.get().is_none(), "{mode} transmitted local data");
+        if mode != "paused" {
+            assert_eq!(
+                b.reads.load(Ordering::Relaxed),
+                0,
+                "{mode} read the clipboard"
+            );
+        }
         if mode == "receive-only" {
             a.clipboard.set(ClipboardItem::Text {
                 text: "receive-only still receives".into(),
@@ -553,6 +564,37 @@ async fn paused_disabled_and_receive_only_sessions_do_not_send_local_changes() {
         b.stop().await;
         a.stop().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn watch_direction_overrides_apply_to_the_session_without_changing_saved_settings() {
+    let pair = Pair::new().await;
+    pair.a
+        .configure(|cfg| cfg.sync.direction = SyncDirection::ReceiveOnly);
+    pair.b
+        .configure(|cfg| cfg.sync.direction = SyncDirection::SendOnly);
+    let a = Session::with_direction(&pair.a, Some(SyncDirection::SendOnly)).await;
+    let b = Session::with_direction(&pair.b, Some(SyncDirection::ReceiveOnly)).await;
+    wait_until(|| async { a.handle.peer_online.load(Ordering::Relaxed) }).await;
+    b.clipboard.set(ClipboardItem::Text {
+        text: "stay here".into(),
+    });
+    a.clipboard.set(ClipboardItem::Text {
+        text: "one way".into(),
+    });
+    b.text("one way").await;
+    assert_eq!(b.reads.load(Ordering::Relaxed), 0);
+    assert!(a.handle.last_item.lock().is_none());
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        pair.a.app.store.load_config().unwrap().sync.direction,
+        SyncDirection::ReceiveOnly
+    );
+    assert_eq!(
+        pair.b.app.store.load_config().unwrap().sync.direction,
+        SyncDirection::SendOnly
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1373,6 +1415,7 @@ async fn live_session_recovers_from_repeated_hello_duplicate_text_and_corrupt_tr
             &SystemClipboard::mock(clipboard.clone()),
             &handle,
             &mut shutdown,
+            None,
         ),
     )
     .await
@@ -1669,7 +1712,7 @@ async fn hello_presence_only_starts_noise_for_a_known_online_peer_with_a_valid_p
             &message,
             &peer.identity,
             &room,
-            &inbound,
+            Some(&inbound),
             &clipboard,
             &mut guard,
             &handle,
@@ -1901,7 +1944,7 @@ async fn every_engine_entrypoint_preserves_invalid_local_state_and_reports_prefl
         let clipboard = SystemClipboard::mock(MockClipboard::new());
         let handle = sync_handle();
         let (_, mut shutdown) = watch::channel(false);
-        let session = run_session(&peer.app.store, &clipboard, &handle, &mut shutdown).await;
+        let session = run_session(&peer.app.store, &clipboard, &handle, &mut shutdown, None).await;
         let push = oneshot_push(
             &peer.app.store,
             ClipboardItem::Text {
@@ -2440,6 +2483,7 @@ async fn session_setup_propagates_rejected_hello_and_inbox_failures_without_clip
                         &SystemClipboard::mock(clipboard.clone()),
                         &handle,
                         &mut shutdown,
+                        None,
                     )
                     .await
                 }

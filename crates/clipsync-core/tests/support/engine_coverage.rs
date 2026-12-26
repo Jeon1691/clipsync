@@ -107,6 +107,7 @@ async fn sessions_complete_real_noise_as_initiator_and_responder_before_continui
                 &SystemClipboard::mock(clipboard.clone()),
                 &handle,
                 &mut stopped,
+                None,
             ),
         )
         .await
@@ -238,6 +239,7 @@ async fn live_presence_and_untrusted_noise_do_not_replace_the_last_authenticated
                 &SystemClipboard::mock(clipboard.clone()),
                 &handle,
                 &mut stopped,
+                None,
             ),
         )
         .await
@@ -272,6 +274,7 @@ async fn already_cancelled_sync_does_not_open_a_session_or_require_pairing() {
             SystemClipboard::mock(MockClipboard::new()),
             handle,
             stopped,
+            None,
         ),
     )
     .await
@@ -279,4 +282,92 @@ async fn already_cancelled_sync_does_not_open_a_session_or_require_pairing() {
     assert!(!connected.load(Ordering::Relaxed));
     assert!(peer.app.store.current_room().is_err());
     drop(shutdown);
+}
+
+#[tokio::test]
+async fn send_only_and_disabled_sessions_ignore_queued_live_and_file_content() {
+    for disabled in [false, true] {
+        let room_id = RoomId::new();
+        let room = room_id.clone();
+        let mut server = Server::websocket(move |mut socket| async move {
+            assert!(matches!(
+                receive(&mut socket).await,
+                ControlMessage::Hello { .. }
+            ));
+            for peer_online in [false, true] {
+                let ControlMessage::TextEnvelope {
+                    routing,
+                    nonce,
+                    ciphertext,
+                } = encrypted_text(text_routing(&room), "queued text")
+                else {
+                    unreachable!()
+                };
+                send(
+                    &mut socket,
+                    ControlMessage::HelloOk {
+                        room_id: room.clone(),
+                        peer_online,
+                        peers: vec![],
+                        queued_text: Some(clipsync_protocol::QueuedEnvelope {
+                            routing,
+                            nonce,
+                            ciphertext,
+                        }),
+                        device_token: None,
+                    },
+                )
+                .await;
+            }
+            send(
+                &mut socket,
+                encrypted_text(text_routing(&room), "live text"),
+            )
+            .await;
+            let routing = routing_from(&room, SCRIPT_SENDER, ItemKind::Files);
+            let payload = b"remote file";
+            let mut files = manifest(ItemKind::Files, payload);
+            files.files.push(FileManifest {
+                name: "remote.txt".into(),
+                size: payload.len() as u64,
+                hash: files.content_hash.clone(),
+                mime: None,
+            });
+            let chunks = split_and_encrypt(&EPOCH, &routing, payload).unwrap();
+            send(&mut socket, encrypted_manifest(routing, &files)).await;
+            for frame in chunks.frames {
+                socket
+                    .send(axum::extract::ws::Message::Binary(frame.into()))
+                    .await
+                    .unwrap();
+            }
+            close(socket).await;
+        })
+        .await;
+        let peer = scripted_peer(&server.url, room_id);
+        peer.configure(|cfg| {
+            if disabled {
+                cfg.sync.enabled = false;
+            } else {
+                cfg.sync.direction = SyncDirection::SendOnly;
+            }
+        });
+        let mut session = Session::start(&peer).await;
+        let error = tokio::time::timeout(Duration::from_secs(5), session.task.take().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        server.finish().await;
+        assert!(error.to_string().contains("relay disconnected"));
+        assert!(session.handle.peer_online.load(Ordering::Relaxed));
+        assert_eq!(session.clipboard.signature().await.unwrap(), "0");
+        assert!(session.handle.last_item.lock().is_none());
+        assert_eq!(
+            std::fs::read_dir(&peer.app.store.paths.inbox_dir)
+                .unwrap()
+                .count(),
+            0
+        );
+    }
 }

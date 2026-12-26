@@ -57,7 +57,7 @@ output is empty; errors follow the convention above.
 | `room list` | Print locally stored rooms with epoch and role. | Array of `RoomRecord` values below. |
 | `push [--type auto\|text\|image\|files] [--file PATH]...` | Read files, stdin, or the clipboard using the precedence below; print a summary. | `{ok: true, summary: string}` |
 | `pull [--copy] [--wait] [--output DIR]` | Receive an item. Print text, adding a final newline if missing, or an image/file summary. `--copy` attempts a clipboard write. | `{kind: "text"\|"image"\|"files", summary: string}`; the plaintext and file bytes are **not** included. |
-| `watch [--direction STRING]` | Run foreground sync until interrupted. The direction argument defaults to `both` but is currently ignored; configure `sync.direction` instead. | No command result; diagnostic logs only. |
+| `watch [--direction STRING]` | Run foreground sync until interrupted. Uses `sync.direction` by default. An explicit direction overrides it for this run, including reconnects. | No command result; diagnostic logs only. |
 | `sync pause` / `sync resume` | Persist the pause state and notify the daemon; resume may start it. The pause flag gates sending clipboard changes. | `{paused: true}` / `{paused: false}` |
 | `daemon start` / `stop` / `restart` | Install/start, stop/uninstall, or restart the current user's login service. | `{daemon: "started"\|"stopped"\|"restarted"}` |
 | `daemon run` | Run the daemon in the foreground; used by the installed service. | No command result; diagnostic logs only. |
@@ -121,16 +121,22 @@ define room/peer output.
 | `sync.enabled`, `sync.auto_start`, `notify.enabled` | `1`, `true`, `yes`, `on` mean true; `0`, `false`, `no`, `off` mean false; any other value fails and leaves the setting unchanged. Default true. |
 | `notify.preview` | Same boolean syntax; default false. |
 | `pairing.require_commitment` | Same boolean syntax; default false. When true, refuse to pair without the [commitment round](security.md#commitment-round) instead of falling back to reduced protection. Against a malicious relay it counts on the device that runs `room create`. |
-| `sync.direction` | `both`, `send-only`/`send_only`, `receive-only`/`receive_only`; default `both`. Single-key `get` currently returns `sendonly`/`receiveonly`, while full JSON uses underscores. |
+| `sync.direction` | `both`, `send-only`/`send_only`, `receive-only`/`receive_only`; default `both`. Also accepts the single-key `get` spellings `sendonly`/`receiveonly`. Full JSON uses underscores. |
 | `sync.ttl_secs` | Unsigned seconds, clamped to 10–300; default 60. Current sending code uses 60 regardless of this setting. |
 | `sync.legacy_envelopes` | Same boolean syntax; default false. By default the envelope version is negotiated per peer (v1 until the peer proves it opens v2). True makes this device always send legacy v1 envelopes; receiving is unaffected. See [transition from v1](protocol.md#transition-from-v1). |
 | `sync.strict_envelopes` | Same boolean syntax; default false. True makes this device always send v2 and reject every v1 envelope, so devices that are not updated stop syncing with it. Overrides `sync.legacy_envelopes`. |
 
 `sync.types` (default text/image/files), `sync.debounce_ms` (default 200), and
 `webhook` appear in the full config but have no `config set` key. An unknown key
-or invalid boolean/direction/integer fails. `send_only` currently does not block
-received clipboard writes; `receive_only` blocks the sending watch path.
-Restart a running daemon after changing configuration to reload its snapshot.
+or invalid boolean/direction/integer fails. Restart a running daemon after
+changing configuration to reload its snapshot.
+
+Automatic sync uses the same direction settings in the daemon and in `watch`.
+For example, `clipsync watch --direction receive-only` applies incoming items
+without polling for local changes. `send-only` ignores queued text and live
+items, including incoming files. Setting `sync.enabled` to false disables both
+directions even with an override. Presence and handshake messages still run.
+Explicit `push` and `pull` commands remain available in every mode.
 
 ### Environment and process results
 
