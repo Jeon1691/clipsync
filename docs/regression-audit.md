@@ -1,6 +1,6 @@
 # Six-month regression-test audit — 2026-11-18
 
-The complete ledger now registers **89 of 142 distinct corrected defects (62.68%)**,
+The audit through F142 registered **89 of 142 distinct corrected defects (62.68%)**,
 meeting the Silver requirement of at least 50%. [The machine-readable ledger](regressions.json)
 and [CI checker](../scripts/check-regressions.py) preserve the full denominator
 and derive credit from concrete test references, not a manually entered Boolean.
@@ -41,6 +41,10 @@ that an assertion reproduces a historical defect.
   rather than silently changing the badge's six-month scope.
 
 ## Results and verification
+
+The following table preserves the November audit through F142. With F143–F148
+included, the cumulative ledger registers **95 of 148 defects (64.19%)**.
+The later entries do not change the original six-month window.
 
 | Scope | Registered defects | Complete defects | Fraction |
 | --- | ---: | ---: | ---: |
@@ -482,6 +486,12 @@ whether the assertion meaningfully protects the stated behavior.
 | F140 | Dependency | [a9ea667](https://github.com/Jeon1691/clipsync/commit/a9ea667b14be212eb543c356af4ef9f7725b5ce8) | RUSTSEC-2026-0592: url Url::origin() stack overflow on nested blob: URLs | **Uncredited**; No added project-owned reproducer/regression. Routine cargo-audit monitoring and upstream fixes alone are not counted as project test additions. |
 | F141 | Runtime | [bd614a0](https://github.com/Jeon1691/clipsync/commit/bd614a0d345b35b281aa2403ed35d8df77c6a80c) | Client error text was logged under the event's own message field, unquoted, and could forge relay log lines | **Registered** — [escaped client_message field, no forged line](../crates/clipsync-relay/src/ws_tests.rs), all platforms. |
 | F142 | Build/CI | [edc4ac6](https://github.com/Jeon1691/clipsync/commit/edc4ac638cbb3166ac7862f172087e85132bc714) | Patch verifier wrote archive .git members into its git apply repository and skipped non-regular members | **Registered** — [hostile archive members rejected before any write](../scripts/tests/test_dependency_patch_archives.py), Linux and macOS. |
+| F143 | Runtime | `c841847` | `logs --follow` returned success after `tail` failed | **Registered** — [nonzero tail exit with streamed output](../crates/clipsync-cli/tests/local_commands.rs), Linux and macOS. |
+| F144 | Runtime | `70660ee` | `watch` ignored the requested direction | **Registered** — [CLI validation](../crates/clipsync-cli/src/cli.rs) and [per-session overrides](../crates/clipsync-core/tests/support/engine_behavior.rs), all platforms. |
+| F145 | Runtime | `70660ee` | Send-only and disabled sessions applied incoming items | **Registered** — [queued text, live text and file handling](../crates/clipsync-core/tests/support/engine_coverage.rs), all platforms. |
+| F146 | Runtime | `c655fe5` | Outgoing message expiry ignored the sender’s TTL | **Registered** — [manual text and automatic image header lifetimes](../crates/clipsync-core/tests/support/engine_coverage.rs), all platforms. |
+| F147 | Runtime | `1bebea8` | Daemon text pushes replaced the receive cache without sending | **Registered** — [IPC push between loopback sessions](../crates/clipsync-core/tests/support/engine_behavior.rs), all platforms. |
+| F148 | Runtime | `1bebea8` | Manual text push reported success on relay rejection | **Registered** — [matching acknowledgements](../crates/clipsync-core/tests/support/engine_coverage.rs) and [silent relay timeout](../crates/clipsync-core/tests/support/engine_behavior.rs), all platforms. |
 
 The [official Silver criterion](https://www.bestpractices.dev/en/criteria/1#regression_tests_added50)
 defines the badge requirement. This ledger's defect taxonomy and conservative

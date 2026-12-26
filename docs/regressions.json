@@ -5027,6 +5027,179 @@
         }
       ],
       "notes": "Found while triaging SonarQube Cloud pythonsecurity:S6096 (zip slip). The old loop already refused absolute and `..` names, so on Linux and macOS no member could be written outside the scratch tree, and the archives are pinned by SHA-256. With the old extraction loop substituted back, the check fails for all 14 hostile members: `.git/config`, `src/.git/hooks/...` and a backslash name are written, symlink, hardlink, directory and FIFO members are skipped, empty and `.` names raise IsADirectoryError, and the remaining rejections happen only after an earlier valid member was written. Planting .git/config did not change what git apply wrote in local probes (core.worktree, core.fsmonitor, core.pager and an alias were tried), so the row records a broken invariant, not a demonstrated exploit. Script tests do not run on Windows in CI. Review then found that `.GIT/` passed the case-sensitive check on case-insensitive macOS filesystems; d04c560 compares components case-insensitively, and the hostile list now includes .GIT and .Git members."
+    },
+    {
+      "id": "F143",
+      "kind": "Runtime",
+      "fixes": [
+        "c841847"
+      ],
+      "description": "logs --follow reported success when tail exited with a failure status",
+      "checks": [
+        {
+          "kind": "rust",
+          "source": "crates/clipsync-cli/tests/local_commands.rs",
+          "package": "clipsync-cli",
+          "target": "test:local_commands",
+          "test": "logs_follow_reports_tail_failure_and_preserves_its_output",
+          "platforms": [
+            "linux",
+            "macos"
+          ]
+        }
+      ],
+      "notes": "On macOS a synthetic tail on the CLI child's PATH exits nonzero after printing output. The check observed exit 0 before the fix and verifies exit 1, inherited output and an error with the tail status after the fix."
+    },
+    {
+      "id": "F144",
+      "kind": "Runtime",
+      "fixes": [
+        "70660ee"
+      ],
+      "description": "watch accepted arbitrary direction strings and ignored the selected direction",
+      "checks": [
+        {
+          "kind": "rust",
+          "source": "crates/clipsync-cli/src/cli.rs",
+          "package": "clipsync-cli",
+          "target": "bin:clipsync",
+          "test": "cli::tests::watch_rejects_unknown_directions_before_starting_sync",
+          "platforms": [
+            "linux",
+            "macos",
+            "windows"
+          ]
+        },
+        {
+          "kind": "rust",
+          "source": "crates/clipsync-core/tests/support/engine_behavior.rs",
+          "package": "clipsync-core",
+          "target": "lib:clipsync_core",
+          "test": "engine::behavior_tests::watch_direction_overrides_apply_to_the_session_without_changing_saved_settings",
+          "platforms": [
+            "linux",
+            "macos",
+            "windows"
+          ]
+        }
+      ],
+      "notes": "On macOS the old parser accepted a misspelled direction. The session check uses two loopback peers with opposite saved settings and verifies one-way sync with temporary overrides, no polling on the receiver and unchanged stored directions."
+    },
+    {
+      "id": "F145",
+      "kind": "Runtime",
+      "fixes": [
+        "70660ee"
+      ],
+      "description": "Send-only and disabled automatic sync still applied incoming clipboard items",
+      "checks": [
+        {
+          "kind": "rust",
+          "source": "crates/clipsync-core/tests/support/engine_coverage.rs",
+          "package": "clipsync-core",
+          "target": "lib:clipsync_core",
+          "test": "engine::behavior_tests::coverage_expansion::send_only_and_disabled_sessions_ignore_queued_live_and_file_content",
+          "platforms": [
+            "linux",
+            "macos",
+            "windows"
+          ]
+        }
+      ],
+      "notes": "On macOS the old send-only session wrote the mock clipboard four times. Initial and repeated hello frames carry queued text, followed by live text and a complete file. The check requires no writes, cached item or staged files while presence updates continue."
+    },
+    {
+      "id": "F146",
+      "kind": "Runtime",
+      "fixes": [
+        "c655fe5"
+      ],
+      "description": "Automatic and manual senders ignored sync.ttl_secs and used a fixed 60-second lifetime",
+      "checks": [
+        {
+          "kind": "rust",
+          "source": "crates/clipsync-core/tests/support/engine_coverage.rs",
+          "package": "clipsync-core",
+          "target": "lib:clipsync_core",
+          "test": "engine::behavior_tests::coverage_expansion::manual_text_push_uses_the_configured_ttl_with_protocol_bounds",
+          "platforms": [
+            "linux",
+            "macos",
+            "windows"
+          ]
+        },
+        {
+          "kind": "rust",
+          "source": "crates/clipsync-core/tests/support/engine_coverage.rs",
+          "package": "clipsync-core",
+          "target": "lib:clipsync_core",
+          "test": "engine::behavior_tests::coverage_expansion::automatic_transfers_use_the_configured_ttl_for_manifests",
+          "platforms": [
+            "linux",
+            "macos",
+            "windows"
+          ]
+        }
+      ],
+      "notes": "On macOS a loopback relay forwarded 60-second headers for both a 27-second manual text push and a 117-second automatic image transfer. The checks compare the two timestamps on received headers and exercise both bounds for manually edited settings."
+    },
+    {
+      "id": "F147",
+      "kind": "Runtime",
+      "fixes": [
+        "1bebea8"
+      ],
+      "description": "The daemon reported a successful text push after replacing its local receive cache without transmitting the item",
+      "checks": [
+        {
+          "kind": "rust",
+          "source": "crates/clipsync-core/tests/support/engine_behavior.rs",
+          "package": "clipsync-core",
+          "target": "lib:clipsync_core",
+          "test": "engine::behavior_tests::ipc_text_push_reaches_the_peer_and_preserves_the_last_received_item",
+          "platforms": [
+            "linux",
+            "macos",
+            "windows"
+          ]
+        }
+      ],
+      "notes": "The old CLI reported success while the second loopback session timed out on macOS. The check submits stdin through a private IPC socket with both sessions online and verifies delivery to the second mock clipboard while preserving the first clipboard and receive cache."
+    },
+    {
+      "id": "F148",
+      "kind": "Runtime",
+      "fixes": [
+        "1bebea8"
+      ],
+      "description": "Manual text push reported success even when the relay declined to forward or queue the text",
+      "checks": [
+        {
+          "kind": "rust",
+          "source": "crates/clipsync-core/tests/support/engine_coverage.rs",
+          "package": "clipsync-core",
+          "target": "lib:clipsync_core",
+          "test": "engine::behavior_tests::coverage_expansion::text_push_requires_a_matching_positive_relay_acknowledgement",
+          "platforms": [
+            "linux",
+            "macos",
+            "windows"
+          ]
+        },
+        {
+          "kind": "rust",
+          "source": "crates/clipsync-core/tests/support/engine_behavior.rs",
+          "package": "clipsync-core",
+          "target": "lib:clipsync_core",
+          "test": "engine::behavior_tests::silent_relay_connections_reach_hello_push_and_pull_deadlines_without_leaving_tasks_running",
+          "platforms": [
+            "linux",
+            "macos",
+            "windows"
+          ]
+        }
+      ],
+      "notes": "On macOS the old one-shot push returned success after a peer_offline acknowledgement. The scripted relay also sends unrelated positive acknowledgements, an error, a disconnect and a positive queue response in separate cases. The paused-clock check covers a silent relay."
     }
   ]
 }
