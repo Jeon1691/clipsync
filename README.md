@@ -148,6 +148,19 @@ show `protection: full`; otherwise pair only through a relay you trust. Run
 `clipsync config set pairing.require_commitment true` on the devices you
 create rooms from to refuse pairings without the round.
 
+### Hybrid room keys
+
+New clients pair using SPAKE2 and ephemeral ML-KEM-768 through an updated
+relay. To require both, run `clipsync config set pairing.require_pqc true`
+before pairing. With the default settings, an older device can still pair
+using SPAKE2. Two new clients reject a missing KEM exchange through an old
+relay. Upgrade the relay first, then both clients.
+
+Run `clipsync room list` or check `hybrid_pairing` in
+`clipsync --json status`. Existing rooms keep their original keys. To get
+a hybrid room key, pair again and verify the six digits on both devices.
+See [the protocol and scope](docs/protocol.md#hybrid-pairing).
+
 `clipsync init` is optional. Identity is created on Homebrew install and on
 first use.
 

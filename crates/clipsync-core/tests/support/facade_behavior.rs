@@ -162,6 +162,7 @@ fn readonly_status_reports_corrupt_identity_and_missing_room_credentials_without
         let root = std::env::var_os("CLIPSYNC_HOME").unwrap();
         let (app, _) = app_at(Path::new(&root), "http://127.0.0.1:0", "status-fixture", 64);
         let room = RoomRecord {
+            hybrid_pairing: false,
             room_id: RoomId::new(),
             epoch: 1,
             role: DeviceRole::Owner,
@@ -453,6 +454,7 @@ fn doctor_preserves_bad_metadata_and_reports_private_clipboard_caps_and_health_f
         let url = std::env::var("CLIPSYNC_RELAY_URL").unwrap();
         let (app, identity) = app_at(Path::new(&root), &url, "doctor-fixture", 69);
         let room = RoomRecord {
+            hybrid_pairing: false,
             room_id: RoomId::new(),
             epoch: 1,
             role: DeviceRole::Owner,

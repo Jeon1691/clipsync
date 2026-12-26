@@ -12,6 +12,9 @@ use crate::{Result, StorageError};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoomRecord {
+    /// True only when key confirmation included an ML-KEM-768 contribution.
+    #[serde(default)]
+    pub hybrid_pairing: bool,
     pub room_id: RoomId,
     pub epoch: u64,
     pub role: DeviceRole,
@@ -423,6 +426,7 @@ mod failure_tests {
         assert!(store.current_room().is_err());
         assert!(store
             .upsert_room(RoomRecord {
+                hybrid_pairing: false,
                 room_id: RoomId::new(),
                 epoch: 1,
                 role: DeviceRole::Owner,

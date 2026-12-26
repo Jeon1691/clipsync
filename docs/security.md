@@ -2,6 +2,20 @@
 
 To disclose a vulnerability privately, follow the [security policy](../SECURITY.md).
 
+## Hybrid room key establishment
+
+New devices combine a fresh ML-KEM-768 exchange with SPAKE2 before deriving
+the pairing and room keys. See [the protocol](protocol.md#hybrid-pairing).
+Set `pairing.require_pqc` on both endpoints to refuse classical pairings.
+Do not skip verification of the displayed codes. A full commitment round
+alone does not indicate the selected key exchange. Check the saved room's
+`hybrid_pairing` value. Re-pair to replace a legacy room key.
+
+This change is limited to new room establishment. Device identity and Noise
+capability exchange still use X25519. The protocol extension has not had an
+independent review. The [RustCrypto crate documentation](https://docs.rs/ml-kem/0.3.8/ml_kem/#%EF%B8%8F-security-warning)
+also notes that its implementation has not been independently audited.
+
 ## Threats in scope
 
 - Honest-but-curious relay operator

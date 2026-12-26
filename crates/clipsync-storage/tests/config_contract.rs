@@ -52,6 +52,7 @@ url = "https://hooks.example.test/π"
         assert_eq!(webhook.secret, "synthetic-roundtrip-credential");
         // A file without a [pairing] table keeps pairing with older peers.
         assert!(!config.pairing.require_commitment);
+        assert!(!config.pairing.require_pqc);
     };
     let config = store.load_config().unwrap();
     assert_values(&config);
@@ -95,6 +96,7 @@ fn supported_configuration_keys_roundtrip_and_unknown_keys_do_not_mutate() {
         ("sync.strict_envelopes", "on", "true"),
         ("sync.strict_envelopes", "no", "false"),
         ("pairing.require_commitment", "on", "true"),
+        ("pairing.require_pqc", "on", "true"),
     ] {
         assert!(config.set(key, value));
         assert_eq!(config.get(key).as_deref(), Some(expected));
@@ -129,7 +131,7 @@ fn supported_configuration_keys_roundtrip_and_unknown_keys_do_not_mutate() {
 /// `sync.strict_envelopes`) silently left the security opt-in off.
 #[test]
 fn boolean_keys_reject_values_that_are_not_an_explicit_boolean() {
-    const BOOLEAN_KEYS: [&str; 7] = [
+    const BOOLEAN_KEYS: [&str; 8] = [
         "sync.enabled",
         "sync.auto_start",
         "sync.legacy_envelopes",
@@ -137,6 +139,7 @@ fn boolean_keys_reject_values_that_are_not_an_explicit_boolean() {
         "notify.enabled",
         "notify.preview",
         "pairing.require_commitment",
+        "pairing.require_pqc",
     ];
     for key in BOOLEAN_KEYS {
         let mut config = AppConfig::default();

@@ -338,6 +338,12 @@ async fn foreground_offer_is_flushed_before_a_peer_joins() {
     assert_eq!(completed["room_id"], joined["room_id"]);
     assert_eq!(completed["room_id"], offer["room_id"]);
     assert_eq!(completed["pairing_code"], offer["pairing_code"]);
+    for root in [home.path(), peer.path()] {
+        let status = json_out(&clipsync(root, &relay, &["--json", "status"]));
+        assert_eq!(status["hybrid_pairing"], true);
+        let rooms = json_out(&clipsync(root, &relay, &["--json", "room", "list"]));
+        assert_eq!(rooms[0]["hybrid_pairing"], true);
+    }
     relay_task.abort();
 }
 

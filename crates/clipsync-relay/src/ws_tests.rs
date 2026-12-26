@@ -906,6 +906,7 @@ async fn unauthenticated_forwarding_and_absent_pairing_peers_fail_without_invent
         .unwrap();
     receive(&mut rx).await;
     let message = ControlMessage::Spake2Msg {
+        ml_kem_768_ciphertext: None,
         pairing_session_id: sid.clone(),
         message: "opaque".into(),
         after_commitment: false,
@@ -1454,6 +1455,7 @@ async fn regression_f98_expiry_discards_pending_spake_and_prevents_admission_or_
         ControlMessage::HelloOk { .. }
     ));
     let early = ControlMessage::Spake2Msg {
+        ml_kem_768_ciphertext: None,
         pairing_session_id: sid.clone(),
         message: "early".into(),
         after_commitment: false,
@@ -2091,6 +2093,7 @@ fn pairing_with_stalled_peer(
     let (stalled, unread) = stalled_queue();
     state.pairing_mut(sid.as_str()).unwrap().pairing_senders[1] = Some(stalled);
     let spake = ControlMessage::Spake2Msg {
+        ml_kem_768_ciphertext: None,
         pairing_session_id: sid.clone(),
         message: "opaque".into(),
         after_commitment: false,

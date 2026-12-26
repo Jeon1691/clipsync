@@ -126,6 +126,7 @@ define room/peer output.
 | `relay_url` | `https://` or `wss://` URL; plaintext `http://`/`ws://` only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`) or with `CLIPSYNC_ALLOW_INSECURE_RELAY=1`. A URL without a scheme is rejected, as is a host not written in the canonical form the client dials (for example `0x7f.1` or `[0:0:0:0:0:0:0:1]`). The parsed, normalized URL is saved. Default `CLIPSYNC_RELAY_URL` or `https://clipsync.develicit.dev`. Relay HTTP requests do not follow redirects; plaintext relays are contacted directly, ignoring `HTTP_PROXY`/`ALL_PROXY` and system proxies, while `https://` relays honor them. |
 | `sync.enabled`, `sync.auto_start`, `notify.enabled` | `1`, `true`, `yes`, `on` mean true; `0`, `false`, `no`, `off` mean false; any other value fails and leaves the setting unchanged. Default true. |
 | `notify.preview` | Same boolean syntax; default false. |
+| `pairing.require_pqc` | Same boolean syntax, default false. Require committed SPAKE2 + ML-KEM-768 for new pairings. Existing rooms retain their keys. |
 | `pairing.require_commitment` | Same boolean syntax; default false. When true, refuse to pair without the [commitment round](security.md#commitment-round) instead of falling back to reduced protection. Against a malicious relay it counts on the device that runs `room create`. |
 | `sync.direction` | `both`, `send-only`/`send_only`, `receive-only`/`receive_only`; default `both`. Also accepts the single-key `get` spellings `sendonly`/`receiveonly`. Full JSON uses underscores. |
 | `sync.ttl_secs` | Lifetime in seconds for outgoing text and binary manifests, clamped to 10–300 (default 60). The relay stores offline text for at most 60 seconds even with a longer TTL. |
@@ -419,6 +420,12 @@ exported file-read callback or file-save result. Callback writes return no
 error value, so host clipboard failures cannot be returned through this API.
 
 ## Credential redaction and local storage migration
+
+Each `room list` entry and `status` for a known current room expose
+`hybrid_pairing`. Only `true` indicates that the room was established with
+SPAKE2 + ML-KEM-768. Existing room records default to false. An older client
+can omit the field entirely. The SAS protection mode indicates whether the
+commitment round ran, independently of the key exchange.
 
 Current `room list` / `room join` JSON omits `device_token`, and configuration
 JSON omits webhook `secret`. This is intentional credential redaction. Rust

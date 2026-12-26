@@ -310,6 +310,7 @@ fn initialized_identity_and_paired_devices_are_visible_in_both_output_modes() {
         fingerprint: "fixture-fingerprint".into(),
     };
     let room = RoomRecord {
+        hybrid_pairing: false,
         room_id: RoomId::new(),
         epoch: 3,
         role: DeviceRole::Owner,

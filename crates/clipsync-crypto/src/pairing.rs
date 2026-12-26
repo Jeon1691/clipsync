@@ -3,7 +3,7 @@
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use clipsync_protocol::{DeviceId, PairingSessionId, PAIRING_TRANSCRIPT_LABEL, PROTOCOL_VERSION};
 
@@ -260,10 +260,22 @@ fn start_with_rng(
 }
 
 pub fn finish_pairing(state: PairingState, inbound: &[u8]) -> Result<PairingKeys> {
+    finish_hybrid_pairing(state, inbound, None)
+}
+
+/// Combine SPAKE2 and an optional ML-KEM-768 contribution before deriving
+/// confirmation, SAS, wrapping and room keys. The legacy branch is byte exact.
+pub fn finish_hybrid_pairing(
+    state: PairingState,
+    inbound: &[u8],
+    kem: Option<crate::KemContribution>,
+) -> Result<PairingKeys> {
     let spake = state.spake.ok_or(CryptoError::Pairing("missing state"))?;
-    let shared = spake
-        .finish(inbound)
-        .map_err(|_| CryptoError::Pairing("spake2 finish failed"))?;
+    let shared = Zeroizing::new(
+        spake
+            .finish(inbound)
+            .map_err(|_| CryptoError::Pairing("spake2 finish failed"))?,
+    );
 
     let (msg_a, msg_b) = match state.role {
         PairingRole::A => (state.outbound.as_slice(), inbound),
@@ -276,14 +288,30 @@ pub fn finish_pairing(state: PairingState, inbound: &[u8]) -> Result<PairingKeys
         msg_a,
         msg_b,
     );
-    let transcript_hash: [u8; 32] = Sha256::digest(&transcript).into();
+    let mut transcript_hash: [u8; 32] = Sha256::digest(&transcript).into();
+    let mut combined = Zeroizing::new([0u8; KEY_LEN * 2]);
+    let ikm = if let Some(kem) = kem {
+        // The two fixed-size secrets are HKDF input key material. Bind the
+        // selected suite and both public messages to every derived key.
+        transcript_hash = Sha256::new()
+            .chain_update(b"clipsync/v1/spake2-ml-kem-768")
+            .chain_update(transcript_hash)
+            .chain_update(kem.context)
+            .finalize()
+            .into();
+        combined[..KEY_LEN].copy_from_slice(&shared);
+        combined[KEY_LEN..].copy_from_slice(&kem.secret);
+        combined.as_slice()
+    } else {
+        shared.as_slice()
+    };
 
-    let confirm_key_a = derive_labeled(&shared, &transcript_hash, b"clipsync/v1/confirm-a")?;
-    let confirm_key_b = derive_labeled(&shared, &transcript_hash, b"clipsync/v1/confirm-b")?;
-    let pairing_wrap_key = derive_labeled(&shared, &transcript_hash, b"clipsync/v1/pairing-wrap")?;
-    let room_root_key = derive_labeled(&shared, &transcript_hash, b"clipsync/v1/room-root")?;
-    let sas_key = derive_sas_key(&shared, &transcript_hash)?;
-    let committed_sas_key = derive_labeled(&shared, &transcript_hash, COMMITTED_SAS_LABEL)?;
+    let confirm_key_a = derive_labeled(ikm, &transcript_hash, b"clipsync/v1/confirm-a")?;
+    let confirm_key_b = derive_labeled(ikm, &transcript_hash, b"clipsync/v1/confirm-b")?;
+    let pairing_wrap_key = derive_labeled(ikm, &transcript_hash, b"clipsync/v1/pairing-wrap")?;
+    let room_root_key = derive_labeled(ikm, &transcript_hash, b"clipsync/v1/room-root")?;
+    let sas_key = derive_sas_key(ikm, &transcript_hash)?;
+    let committed_sas_key = derive_labeled(ikm, &transcript_hash, COMMITTED_SAS_LABEL)?;
 
     Ok(PairingKeys {
         confirm_key_a,
@@ -362,6 +390,36 @@ mod tests {
                 length_prefix(too_long),
                 Err(CryptoError::Pairing(_))
             ));
+        }
+    }
+
+    #[test]
+    fn hybrid_key_confirmation_binds_the_kem_exchange_and_rejects_mixed_modes() {
+        for mode in ["honest", "changed ciphertext", "missing response"] {
+            let sid = PairingSessionId::new();
+            let code = random_code();
+            let a = start_pairing_a(&code, sid.clone(), "a".into(), "b".into()).unwrap();
+            let b = start_pairing_b(&code, sid, "a".into(), "b".into()).unwrap();
+            let message = a.outbound.clone();
+            let (offer, public) = crate::KemOffer::generate();
+            let (mut ciphertext, creator) = crate::answer_kem(&public).unwrap();
+            let ka = finish_hybrid_pairing(a, &b.outbound, Some(creator)).unwrap();
+            if mode == "changed ciphertext" {
+                ciphertext[0] ^= 1;
+            }
+            let joiner = (mode != "missing response").then(|| offer.finish(&ciphertext).unwrap());
+            let kb = finish_hybrid_pairing(b, &message, joiner).unwrap();
+            let accepted =
+                verify_confirm_mac(&kb, PairingRole::A, &confirm_mac(&ka, PairingRole::A)).is_ok();
+            assert_eq!(accepted, mode == "honest");
+            assert_eq!(ka.room_root_key == kb.room_root_key, accepted);
+            assert_eq!(ka.pairing_wrap_key == kb.pairing_wrap_key, accepted);
+            if accepted {
+                assert_eq!(
+                    short_authentication_string(&ka, SasProtection::Committed),
+                    short_authentication_string(&kb, SasProtection::Committed)
+                );
+            }
         }
     }
 

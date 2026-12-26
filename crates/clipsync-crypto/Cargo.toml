@@ -17,6 +17,7 @@ clipsync-protocol.workspace = true
 hex.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
+ml-kem.workspace = true
 rand.workspace = true
 serde.workspace = true
 sha2.workspace = true

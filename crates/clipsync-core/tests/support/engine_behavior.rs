@@ -112,6 +112,7 @@ impl Peer {
         self.app
             .store
             .upsert_room(RoomRecord {
+                hybrid_pairing: false,
                 room_id: room_id.clone(),
                 epoch: 1,
                 role,

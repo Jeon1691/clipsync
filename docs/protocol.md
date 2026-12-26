@@ -341,6 +341,46 @@ digits, a create or join response whose room or device ID breaks the ID rule
 in [interfaces.md](interfaces.md) (it fails to decode), and a
 `pairing_complete` naming a room other than the one the pairing announced.
 
+## Hybrid pairing
+
+New joiners generate an ephemeral [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final)
+key pair using RustCrypto. The joiner includes the public encapsulation key
+in `spake2_commit.ml_kem_768_key` before seeing the creator's SPAKE2 message.
+The creator encapsulates once and sends the ciphertext in
+`spake2_msg.ml_kem_768_ciphertext` with `after_commitment: true`. The joiner
+decapsulates before revealing its committed SPAKE2 message. The relay
+preserves both optional fields during buffering. Standard padded Base64
+encodes 1,184 public key bytes as 1,580 characters and 1,088 ciphertext bytes
+as 1,452 characters. Neither endpoint saves the ephemeral KEM key pair.
+
+For the hybrid mode let `T` be the original 32-byte SPAKE2 transcript hash.
+All quoted labels below are literal ASCII. The two shared secrets have a
+fixed length of 32 bytes each.
+
+```text
+context = SHA-256("clipsync/v1/ml-kem-768" || public_key || ciphertext)
+T' = SHA-256("clipsync/v1/spake2-ml-kem-768" || T || context)
+IKM = SPAKE2_secret || ML-KEM-768_secret
+```
+
+Use `T'` as salt and `IKM` as input to the existing labeled HKDF-SHA-256
+derivations for both confirmation keys, SAS, device binding and the room
+root. The initial epoch key and clipboard content keys descend from that
+root. The classical path keeps the original inputs and test vectors.
+
+Malformed contributions and confirmation failures abort the attempt. There
+is no automatic retry. The encrypted device binding also carries
+`supports_ml_kem_768: true`. If two capable clients were led to negotiate
+the classical mode, each rejects that binding before saving a room. A client
+that requires PQC refuses a missing contribution before sending its binding.
+A pre-upgrade device omits the capability and can pair in compatibility mode.
+An old relay that discards the extension cannot pair two upgraded clients.
+
+This is a ClipSync protocol extension using a standard KEM. It has not
+received an independent cryptographic review. It does not change the device
+identity, the Noise capability handshake, signatures, TLS provider, or
+the keys of existing rooms.
+
 ## Reconnect
 
 When a pinned peer is online, clients run `Noise_KK_25519_AESGCM_SHA256` with
