@@ -25,6 +25,9 @@ pub struct PairingConfig {
     /// devices and relays without it still pair, with reduced protection.
     #[serde(default)]
     pub require_commitment: bool,
+    /// Require a committed pairing with an authenticated ML-KEM-768 exchange.
+    #[serde(default)]
+    pub require_pqc: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -112,6 +115,7 @@ impl AppConfig {
             "sync.strict_envelopes" => Some(self.sync.strict_envelopes.to_string()),
             "notify.enabled" => Some(self.notify.enabled.to_string()),
             "notify.preview" => Some(self.notify.preview.to_string()),
+            "pairing.require_pqc" => Some(self.pairing.require_pqc.to_string()),
             "pairing.require_commitment" => Some(self.pairing.require_commitment.to_string()),
             _ => None,
         }
@@ -146,6 +150,7 @@ impl AppConfig {
             }
             "notify.enabled" => set_bool(&mut self.notify.enabled, value),
             "notify.preview" => set_bool(&mut self.notify.preview, value),
+            "pairing.require_pqc" => set_bool(&mut self.pairing.require_pqc, value),
             "pairing.require_commitment" => set_bool(&mut self.pairing.require_commitment, value),
             _ => false,
         }

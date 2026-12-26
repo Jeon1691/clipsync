@@ -114,6 +114,9 @@ pub struct ImageManifest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceBindPlain {
+    /// Authenticated capability, so removing both offers cannot pass as a legacy peer.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub supports_ml_kem_768: bool,
     pub device_id: DeviceId,
     pub static_public: String,
     pub device_name: String,
@@ -172,6 +175,9 @@ pub enum ControlMessage {
         pairing_session_id: PairingSessionId,
         /// Base64 SHA-256 commitment.
         commitment: String,
+        /// Ephemeral ML-KEM-768 encapsulation key (Base64) from the joiner.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ml_kem_768_key: Option<String>,
     },
     Spake2Msg {
         pairing_session_id: PairingSessionId,
@@ -181,6 +187,9 @@ pub enum ControlMessage {
         /// see an unchanged frame and an older relay forwards it unset.
         #[serde(default, skip_serializing_if = "is_false")]
         after_commitment: bool,
+        /// ML-KEM-768 ciphertext (Base64) from the creator.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ml_kem_768_ciphertext: Option<String>,
     },
     KeyConfirm {
         pairing_session_id: PairingSessionId,

@@ -17,6 +17,7 @@ fn token_path(store: &LocalStore, room: &RoomRecord) -> std::path::PathBuf {
 
 fn room() -> RoomRecord {
     RoomRecord {
+        hybrid_pairing: false,
         room_id: RoomId::new(),
         epoch: 1,
         role: DeviceRole::Owner,

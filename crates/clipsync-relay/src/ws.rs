@@ -204,10 +204,11 @@ fn register_pairing_connection(
     let mut pending = Vec::new();
     if peer_online {
         let pairing_session_id = session.session_id.clone();
-        if let Some(commitment) = session.pending_commit[1 - side].take() {
+        if let Some((commitment, ml_kem_768_key)) = session.pending_commit[1 - side].take() {
             pending.push(ControlMessage::Spake2Commit {
                 pairing_session_id: pairing_session_id.clone(),
                 commitment,
+                ml_kem_768_key,
             });
         }
         if let Some(spake) = session.pending_spake[1 - side].take() {
@@ -215,6 +216,7 @@ fn register_pairing_connection(
                 pairing_session_id,
                 message: spake.message,
                 after_commitment: spake.after_commitment,
+                ml_kem_768_ciphertext: spake.ml_kem_768_ciphertext,
             });
         }
     }
@@ -980,20 +982,29 @@ fn retain_pairing_frame(
     peer_online: bool,
     msg: &ControlMessage,
 ) -> Result<bool, String> {
-    if let ControlMessage::Spake2Commit { commitment, .. } = msg {
+    if let ControlMessage::Spake2Commit {
+        commitment,
+        ml_kem_768_key,
+        ..
+    } = msg
+    {
         if side != JOINER_SIDE {
             return Err("only the joiner sends a pairing commitment".into());
         }
         if commitment.len() > PAIRING_COMMIT_MAX_BYTES {
             return Err("pairing commitment too large".into());
         }
+        if ml_kem_768_key.as_ref().is_some_and(|key| key.len() != 1580) {
+            return Err("invalid ML-KEM-768 public key length".into());
+        }
         if !peer_online {
+            let pending = (commitment.clone(), ml_kem_768_key.clone());
             match &session.pending_commit[side] {
-                Some(first) if first != commitment => {
+                Some(first) if first != &pending => {
                     return Err("pairing commitment already pending".into())
                 }
                 Some(_) => {}
-                None => session.pending_commit[side] = Some(commitment.clone()),
+                None => session.pending_commit[side] = Some(pending),
             }
             return Ok(true);
         }
@@ -1001,14 +1012,22 @@ fn retain_pairing_frame(
     if let ControlMessage::Spake2Msg {
         message,
         after_commitment,
+        ml_kem_768_ciphertext,
         ..
     } = msg
     {
         if message.len() > PAIRING_SPAKE_MAX_BYTES {
             return Err("pairing SPAKE message too large".into());
         }
+        if ml_kem_768_ciphertext
+            .as_ref()
+            .is_some_and(|ct| side == JOINER_SIDE || !after_commitment || ct.len() != 1452)
+        {
+            return Err("invalid ML-KEM-768 response".into());
+        }
         if !peer_online {
             let spake = PendingSpake {
+                ml_kem_768_ciphertext: ml_kem_768_ciphertext.clone(),
                 message: message.clone(),
                 after_commitment: *after_commitment,
             };

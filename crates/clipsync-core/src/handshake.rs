@@ -163,6 +163,7 @@ mod tests {
 
     fn room_of(peers: &[&DeviceIdentity]) -> RoomRecord {
         RoomRecord {
+            hybrid_pairing: false,
             room_id: RoomId::new(),
             epoch: 1,
             role: DeviceRole::Owner,

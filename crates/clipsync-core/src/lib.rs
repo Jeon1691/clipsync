@@ -272,7 +272,13 @@ impl App {
         if let Ok(mut ipc) = connect_ipc(&self.store.paths).await {
             let resp = ipc.request(&IpcRequest::Status).await?;
             if let Some(s) = resp.status {
-                return Ok(serde_json::to_value(s)?);
+                let mut status = serde_json::to_value(&s)?;
+                if let Ok(room) = self.store.current_room() {
+                    if s.room_id.as_ref() == Some(&room.room_id) {
+                        status["hybrid_pairing"] = room.hybrid_pairing.into();
+                    }
+                }
+                return Ok(status);
             }
         }
         let cfg = self.store.load_config()?;
@@ -287,6 +293,13 @@ impl App {
             "device_id": identity.as_ref().map(|i| i.device_id.clone()),
             "relay_url": cfg.relay_url,
         });
+        if let Some(room) = state
+            .rooms
+            .iter()
+            .find(|r| Some(&r.room_id) == state.current_room.as_ref())
+        {
+            v["hybrid_pairing"] = room.hybrid_pairing.into();
+        }
         if let Ok(Some(pairing)) = self.store.load_pairing_wait() {
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("pairing".into(), serde_json::to_value(pairing)?);

@@ -177,7 +177,7 @@ pub struct PairingSession {
     pub(crate) pending_spake: [Option<PendingSpake>; 2],
     // The joiner's commitment, held like its SPAKE message until the creator
     // is connected. Only side 1 (the joiner) ever fills its slot.
-    pub(crate) pending_commit: [Option<String>; 2],
+    pub(crate) pending_commit: [Option<(String, Option<String>)>; 2],
 }
 
 /// A SPAKE message retained until the peer's authenticated socket arrives.
@@ -185,6 +185,7 @@ pub struct PairingSession {
 pub(crate) struct PendingSpake {
     pub(crate) message: String,
     pub(crate) after_commitment: bool,
+    pub(crate) ml_kem_768_ciphertext: Option<String>,
 }
 
 impl PairingSession {

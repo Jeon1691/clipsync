@@ -7,6 +7,7 @@ fn spake2_frames_stay_compatible_with_peers_and_relays_without_commitments() {
     let sid = PairingSessionId::from("01JCLIPSYNCWIREFIXTURE0000");
     // A frame without the flag is byte-for-byte what older peers send.
     let plain = ControlMessage::Spake2Msg {
+        ml_kem_768_ciphertext: None,
         pairing_session_id: sid.clone(),
         message: "AAAA".into(),
         after_commitment: false,
@@ -20,6 +21,7 @@ fn spake2_frames_stay_compatible_with_peers_and_relays_without_commitments() {
         plain
     );
     let flagged = ControlMessage::Spake2Msg {
+        ml_kem_768_ciphertext: None,
         pairing_session_id: sid.clone(),
         message: "AAAA".into(),
         after_commitment: true,
@@ -29,6 +31,7 @@ fn spake2_frames_stay_compatible_with_peers_and_relays_without_commitments() {
     assert_eq!(ControlMessage::decode(&wire).unwrap(), flagged);
 
     let commit = ControlMessage::Spake2Commit {
+        ml_kem_768_key: None,
         pairing_session_id: sid,
         commitment: "BBBB".into(),
     };

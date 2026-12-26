@@ -308,10 +308,15 @@ async fn run_room(
             if !json {
                 for r in rooms {
                     println!(
-                        "{}  epoch {}  {:?}",
+                        "{}  epoch {}  {:?}  {}",
                         shown_identifier(r.room_id.as_str()),
                         r.epoch,
-                        r.role
+                        r.role,
+                        if r.hybrid_pairing {
+                            "SPAKE2 + ML-KEM-768"
+                        } else {
+                            "legacy SPAKE2"
+                        }
                     );
                 }
             }

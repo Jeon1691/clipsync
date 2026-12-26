@@ -7,10 +7,13 @@ use base64::Engine as _;
 use clipsync_protocol::Timestamp;
 use tracing::{info, warn};
 
+#[cfg(test)]
+use clipsync_crypto::finish_pairing;
 use clipsync_crypto::{
-    confirm_mac, finish_pairing, initial_epoch_key, open, seal, short_authentication_string,
-    spake2_commitment, start_pairing_a, start_pairing_b, verify_confirm_mac,
-    verify_spake2_commitment, DeviceIdentity, PairingRole, SasProtection, SAS_DIGITS,
+    answer_kem, confirm_mac, finish_hybrid_pairing, initial_epoch_key, open, seal,
+    short_authentication_string, spake2_commitment, start_pairing_a, start_pairing_b,
+    verify_confirm_mac, verify_spake2_commitment, DeviceIdentity, PairingRole, SasProtection,
+    SAS_DIGITS,
 };
 use clipsync_protocol::{
     ClientRole, ControlMessage, CreatePairingRequest, CreatePairingResponse,
@@ -71,11 +74,27 @@ enum CommitmentPolicy {
     Prefer,
     /// `pairing.require_commitment`: abort instead of falling back.
     Require,
+    /// Require both the commitment and an ML-KEM contribution.
+    RequireHybrid,
 }
 
 impl CommitmentPolicy {
+    async fn check_commitment(
+        self,
+        protection: SasProtection,
+        conn: &mut RelayConnection,
+    ) -> Result<(), CoreError> {
+        match (self, protection) {
+            (Self::RequireHybrid, SasProtection::Uncommitted) => Err(refuse_classical(conn).await),
+            (Self::Require, SasProtection::Uncommitted) => Err(refuse_uncommitted(conn).await),
+            _ => Ok(()),
+        }
+    }
+
     fn from_config(cfg: &AppConfig) -> Self {
-        if cfg.pairing.require_commitment {
+        if cfg.pairing.require_pqc {
+            Self::RequireHybrid
+        } else if cfg.pairing.require_commitment {
             Self::Require
         } else {
             Self::Prefer
@@ -558,6 +577,11 @@ struct PairingProgress<C, F> {
     inbound_spake: Option<Vec<u8>>,
     peer_commitment: Option<Vec<u8>>,
     peer_after_commitment: bool,
+    peer_kem_key: Option<String>,
+    kem_offer: Option<clipsync_crypto::KemOffer>,
+    kem_response: Option<String>,
+    contribution: Option<clipsync_crypto::KemContribution>,
+    hybrid_pairing: bool,
     protection: Option<SasProtection>,
     our_message: Option<Vec<u8>>,
     revealed: bool,
@@ -584,6 +608,11 @@ impl<C, F> PairingProgress<C, F> {
             inbound_spake: None,
             peer_commitment: None,
             peer_after_commitment: false,
+            peer_kem_key: None,
+            kem_offer: None,
+            kem_response: None,
+            contribution: None,
+            hybrid_pairing: false,
             protection: None,
             our_message: None,
             revealed: false,
@@ -638,7 +667,11 @@ where
             Incoming::Control(ControlMessage::PeerJoined { device }) => {
                 self.pin_peer(device, &input.room_id, conn).await?;
             }
-            Incoming::Control(ControlMessage::Spake2Commit { commitment, .. }) => {
+            Incoming::Control(ControlMessage::Spake2Commit {
+                commitment,
+                ml_kem_768_key,
+                ..
+            }) => {
                 // Only a commitment that arrives before the creator's
                 // own message can bind the joiner; a late or repeated
                 // one changes nothing, and the joiner never gets one.
@@ -647,13 +680,24 @@ where
                     && self.peer_commitment.is_none()
                 {
                     self.peer_commitment = Some(b64_decode(&commitment)?);
+                    self.peer_kem_key = ml_kem_768_key;
                 }
             }
             Incoming::Control(ControlMessage::Spake2Msg {
                 message,
                 after_commitment,
+                ml_kem_768_ciphertext,
                 ..
             }) => {
+                if ml_kem_768_ciphertext.is_some()
+                    && (input.role != PairingRole::B || !after_commitment)
+                {
+                    return Err(malformed("unexpected ML-KEM-768 response"));
+                }
+                if self.inbound_spake.is_some() {
+                    return Err(malformed("duplicate SPAKE2 message"));
+                }
+                self.kem_response = ml_kem_768_ciphertext;
                 self.inbound_spake = Some(b64_decode(&message)?);
                 self.peer_after_commitment = after_commitment;
             }
@@ -763,9 +807,7 @@ where
                 return Ok(false);
             };
             self.commitment_wait = None;
-            if decided == SasProtection::Uncommitted && input.policy == CommitmentPolicy::Require {
-                return Err(refuse_uncommitted(conn).await);
-            }
+            input.policy.check_commitment(decided, conn).await?;
             self.protection = Some(decided);
         }
         Ok(true)
@@ -796,7 +838,16 @@ where
             };
             match input.role {
                 PairingRole::A => {
+                    let mut ml_kem_768_ciphertext = None;
+                    if let Some(key) = self.peer_kem_key.take() {
+                        let (response, contribution) = answer_kem(&b64_decode(&key)?)?;
+                        self.contribution = Some(contribution);
+                        ml_kem_768_ciphertext = Some(b64_encode(&response));
+                    } else if input.policy == CommitmentPolicy::RequireHybrid {
+                        return Err(refuse_classical(conn).await);
+                    }
                     conn.send_control(ControlMessage::Spake2Msg {
+                        ml_kem_768_ciphertext,
                         pairing_session_id: input.session_id.clone(),
                         message: b64_encode(&st.outbound),
                         after_commitment: self.protection == Some(SasProtection::Committed),
@@ -805,7 +856,10 @@ where
                 }
                 // The joiner commits first and keeps its message back.
                 PairingRole::B => {
+                    let (offer, key) = clipsync_crypto::KemOffer::generate();
+                    self.kem_offer = Some(offer);
                     conn.send_control(ControlMessage::Spake2Commit {
+                        ml_kem_768_key: Some(b64_encode(&key)),
                         pairing_session_id: input.session_id.clone(),
                         commitment: b64_encode(&spake2_commitment(&st)?),
                     })
@@ -832,11 +886,19 @@ where
             } else {
                 SasProtection::Uncommitted
             };
-            if decided == SasProtection::Uncommitted && input.policy == CommitmentPolicy::Require {
-                return Err(refuse_uncommitted(conn).await);
+            input.policy.check_commitment(decided, conn).await?;
+            let offer = self
+                .kem_offer
+                .take()
+                .ok_or_else(|| malformed("missing ML-KEM-768 offer"))?;
+            if let Some(response) = self.kem_response.take() {
+                self.contribution = Some(offer.finish(&b64_decode(&response)?)?);
+            } else if input.policy == CommitmentPolicy::RequireHybrid {
+                return Err(refuse_classical(conn).await);
             }
             self.protection = Some(decided);
             conn.send_control(ControlMessage::Spake2Msg {
+                ml_kem_768_ciphertext: None,
                 pairing_session_id: input.session_id.clone(),
                 message: b64_encode(self.our_message.as_deref().unwrap_or_default()),
                 after_commitment: false,
@@ -867,7 +929,8 @@ where
                         ));
                     }
                 }
-                match finish_pairing(st, &inbound) {
+                self.hybrid_pairing = self.contribution.is_some();
+                match finish_hybrid_pairing(st, &inbound, self.contribution.take()) {
                     Ok(k) => self.keys = Some(k),
                     Err(e) => {
                         let _ = conn
@@ -934,6 +997,7 @@ where
                 if self.sas_confirmed && !self.our_bind_sent {
                     let epoch_key = initial_epoch_key(&k.room_root_key)?;
                     let plain = BindPlain {
+                        supports_ml_kem_768: true,
                         device_id: input.identity.device_id.clone(),
                         static_public: hex::encode(input.identity.public_bytes()),
                         device_name: device_name(),
@@ -990,6 +1054,13 @@ where
                 &ct,
             )?;
             let bind: BindPlain = serde_json::from_slice(&pt)?;
+            // Unlike relay-visible negotiation fields, this capability is
+            // authenticated by the pairing wrap key. Check before any write.
+            if bind.supports_ml_kem_768 != self.hybrid_pairing {
+                return Err(CoreError::Pairing(
+                    "ML-KEM-768 negotiation mismatch; update the relay and pair again; nothing was stored".into(),
+                ));
+            }
             let key_room = input.room_id.clone();
             if let Some(ControlMessage::PairingComplete {
                 room_id,
@@ -1013,6 +1084,7 @@ where
                     fingerprint: bind.fingerprint.clone(),
                 };
                 let room = RoomRecord {
+                    hybrid_pairing: self.hybrid_pairing,
                     room_id: room_id.clone(),
                     epoch,
                     role,
@@ -1157,6 +1229,11 @@ async fn abort_pairing(conn: &mut RelayConnection, code: &str, message: &str) {
         while conn.incoming.recv().await.is_some() {}
     })
     .await;
+}
+
+async fn refuse_classical(conn: &mut RelayConnection) -> CoreError {
+    abort_pairing(conn, "pqc_required", "ML-KEM-768 required").await;
+    CoreError::Pairing("pairing.require_pqc requires ML-KEM-768; update both devices and the relay; nothing was stored".into())
 }
 
 /// Abort a pairing that would run without the commitment round while
@@ -1388,6 +1465,8 @@ mod tests {
         /// flag on the way to this (honest) joiner, which therefore derives
         /// the uncommitted SAS.
         AckStripped,
+        /// Relay removed the KEM offer, but cannot change the encrypted binding.
+        KemStripped,
     }
 
     impl JoinerWire {
@@ -1484,6 +1563,7 @@ mod tests {
                 send(
                     socket,
                     ControlMessage::Spake2Commit {
+                        ml_kem_768_key: None,
                         pairing_session_id: sid.clone(),
                         commitment: b64_encode(&committed),
                     },
@@ -1566,6 +1646,7 @@ mod tests {
                 .await;
                 let state = start_pairing_b(&TEST_CODE, sid.clone(), local, peer.clone()).unwrap();
                 let reveal = ControlMessage::Spake2Msg {
+                    ml_kem_768_ciphertext: None,
                     pairing_session_id: sid.clone(),
                     message: b64_encode(&state.outbound),
                     after_commitment: false,
@@ -1639,6 +1720,7 @@ mod tests {
                 .await;
                 let bind = {
                     let plain = BindPlain {
+                        supports_ml_kem_768: wire == JoinerWire::KemStripped,
                         device_id: peer.clone(),
                         static_public: hex::encode([7; 32]),
                         device_name: "Pixel of the joiner".into(),
@@ -2123,6 +2205,7 @@ mod tests {
             send(
                 &mut socket,
                 ControlMessage::Spake2Msg {
+                    ml_kem_768_ciphertext: None,
                     pairing_session_id: sid.clone(),
                     message: b64_encode(&state.outbound),
                     after_commitment: acknowledged,
@@ -2385,6 +2468,7 @@ mod tests {
     ) {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         tx.try_send(Incoming::Control(ControlMessage::Spake2Commit {
+            ml_kem_768_key: None,
             pairing_session_id: PairingSessionId::new(),
             commitment: b64_encode(&[0; SPAKE2_COMMITMENT_LEN]),
         }))
@@ -2499,6 +2583,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn strict_hybrid_pairing_requires_an_offer_before_showing_the_code() {
+        let mut cfg = AppConfig::default();
+        assert!(cfg.set("pairing.require_pqc", "true"));
+        let policy = CommitmentPolicy::from_config(&cfg);
+        for wire in [JoinerWire::Committing, JoinerWire::Legacy] {
+            let (result, check, _, frames, store, _dir) = creator_against(wire, policy, 44).await;
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("pairing.require_pqc"));
+            assert!(check.is_none());
+            assert!(
+                matches!(frames.as_slice(), [ControlMessage::Error {code, ..}] if code == "pqc_required")
+            );
+            assert!(store.load_state().unwrap().rooms.is_empty());
+            assert!(secret_files(&store).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_authenticated_capability_refuses_a_stripped_kem_offer_before_storage() {
+        let (result, check, _, _, store, _dir) =
+            creator_against(JoinerWire::KemStripped, CommitmentPolicy::Prefer, 45).await;
+        assert!(check.is_some());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("ML-KEM-768 negotiation mismatch"));
+        assert!(store.load_state().unwrap().rooms.is_empty());
+        assert!(secret_files(&store).is_empty());
+    }
+
+    #[tokio::test]
     async fn required_commitment_refuses_a_pairing_without_one_and_stores_nothing() {
         for wire in [JoinerWire::Legacy, JoinerWire::BehindOldRelay] {
             let (result, check, _peer_sas, frames, store, _dir) =
@@ -2575,6 +2692,12 @@ mod tests {
                 Some(SasProtection::Uncommitted),
             ),
             (CreatorWire::Legacy, CommitmentPolicy::Require, None),
+            (
+                CreatorWire::Committing,
+                CommitmentPolicy::RequireHybrid,
+                None,
+            ),
+            (CreatorWire::Legacy, CommitmentPolicy::RequireHybrid, None),
         ] {
             let directory = tempfile::TempDir::new().unwrap();
             let store = open_store(&directory);
@@ -2634,10 +2757,12 @@ mod tests {
                 }
                 None => {
                     assert!(shown.try_recv().is_err(), "SAS shown in strict mode");
-                    assert!(
-                        error.to_string().contains("pairing.require_commitment"),
-                        "{error}"
-                    );
+                    let setting = if policy == CommitmentPolicy::RequireHybrid {
+                        "pairing.require_pqc"
+                    } else {
+                        "pairing.require_commitment"
+                    };
+                    assert!(error.to_string().contains(setting), "{error}");
                 }
             }
             assert!(store.load_state().unwrap().rooms.is_empty());
@@ -2705,6 +2830,7 @@ mod tests {
             (keys_b, keys_a, nonce_b, DeviceRole::Member),
         ] {
             let plain = BindPlain {
+                supports_ml_kem_768: false,
                 device_id: DeviceId::from(if role == DeviceRole::Owner {
                     "dev-a"
                 } else {
@@ -3335,6 +3461,7 @@ mod tests {
                 send(
                     &mut socket,
                     ControlMessage::Spake2Commit {
+                        ml_kem_768_key: None,
                         pairing_session_id: session.clone(),
                         commitment: b64_encode(&committed),
                     },
@@ -3347,6 +3474,7 @@ mod tests {
                     send(
                         &mut socket,
                         ControlMessage::Spake2Msg {
+                            ml_kem_768_ciphertext: None,
                             pairing_session_id: session,
                             message: if attack == "base64" {
                                 "!".into()
@@ -3367,6 +3495,7 @@ mod tests {
                 send(
                     &mut socket,
                     ControlMessage::Spake2Msg {
+                        ml_kem_768_ciphertext: None,
                         pairing_session_id: session.clone(),
                         message: b64_encode(&outbound),
                         after_commitment: false,
