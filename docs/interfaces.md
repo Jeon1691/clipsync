@@ -72,8 +72,7 @@ output is empty; errors follow the convention above.
 value as the room's default TTL, clamped to 10–300 seconds (default 60). It does
 **not** extend the pairing code lifetime, which is fixed at 120 seconds. Each
 sender sets outgoing message expiry using its own `sync.ttl_secs`.
-Successful create/join starts
-the login daemon unless `--no-auto-sync` or `CLIPSYNC_NO_DAEMON=1` is set.
+Successful create/join starts the login daemon unless `--no-auto-sync` or `CLIPSYNC_NO_DAEMON=1` is set.
 Compatibility flags `room create -b`/`--background`/`--detach` select the existing
 default background behavior and conflict with `--foreground`. The hidden
 `--background-worker` flag is for the CLI's own detached worker.
@@ -83,8 +82,14 @@ For `push`, repeated `--file PATH` arguments take precedence over stdin and
 is read to EOF: `--type image` detects PNG/JPEG/WebP, while every other type
 interprets stdin as UTF-8 text. With terminal stdin, read the OS clipboard;
 `--type` does not convert or filter that item. See the protocol's size limits.
-The result is a submission summary, not a peer receipt: the daemon IPC text
-path currently records the item locally without immediately transmitting it.
+A manual text push uses a separate relay connection, whether the CLI or the
+daemon submits it. It leaves the local clipboard and the daemon's last received
+item unchanged. The sender waits up to 10 seconds after submission for a matching
+`accepted` (queued) or `delivered` (forwarded) acknowledgement. Neither confirms
+a write to the receiving clipboard. A rejection, disconnect before acknowledgement
+or timeout fails the command. An older daemon that only caches outgoing text
+must be restarted with `clipsync daemon restart` after upgrading. Image and file
+pushes report local submission and require an online peer.
 
 For `pull`, a running daemon's cached item is used first; that path does not
 wait or write `--output` files, and `--copy` applies only to cached text.

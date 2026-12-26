@@ -430,3 +430,79 @@ async fn automatic_transfers_use_the_configured_ttl_for_manifests() {
     sender.stop().await;
     receiver.close().await;
 }
+
+#[tokio::test]
+async fn text_push_requires_a_matching_positive_relay_acknowledgement() {
+    for case in ["rejected", "closed", "error", "queued"] {
+        let room_id = RoomId::new();
+        let room = room_id.clone();
+        let mut server = Server::websocket(move |mut socket| async move {
+            receive(&mut socket).await;
+            send(&mut socket, hello(&room)).await;
+            let ControlMessage::TextEnvelope { routing, .. } = receive(&mut socket).await else {
+                panic!("expected text")
+            };
+            let ack = |message_id, transfer_id, status| ControlMessage::Ack {
+                message_id,
+                transfer_id: Some(transfer_id),
+                status,
+                detail: None,
+            };
+            send(
+                &mut socket,
+                ack(
+                    MessageId::new(),
+                    routing.transfer_id.clone(),
+                    AckStatus::Delivered,
+                ),
+            )
+            .await;
+            send(
+                &mut socket,
+                ack(
+                    routing.message_id.clone(),
+                    TransferId::new(),
+                    AckStatus::Accepted,
+                ),
+            )
+            .await;
+            match case {
+                "closed" => {}
+                "error" => {
+                    send(
+                        &mut socket,
+                        ControlMessage::Error {
+                            code: "failed".into(),
+                            message: "refused".into(),
+                        },
+                    )
+                    .await
+                }
+                _ => {
+                    let status = if case == "queued" {
+                        AckStatus::Accepted
+                    } else {
+                        AckStatus::PeerOffline
+                    };
+                    send(
+                        &mut socket,
+                        ack(routing.message_id, routing.transfer_id, status),
+                    )
+                    .await;
+                }
+            }
+            close(socket).await;
+        })
+        .await;
+        let peer = scripted_peer(&server.url, room_id);
+        let result = oneshot_push(
+            &peer.app.store,
+            ClipboardItem::Text {
+                text: "outgoing".into(),
+            },
+        )
+        .await;
+        server.finish().await;
+        assert_eq!(result.is_ok(), case == "queued", "{case}: {result:?}");
+    }
+}

@@ -848,6 +848,9 @@ fn app_commands_use_real_ipc_and_persist_pause_config_and_status() {
         assert_eq!(status["device_id"], "command-device");
 
         let handle = sync_handle();
+        *handle.last_item.lock() = Some(ClipboardItem::Text {
+            text: "prior inbound".into(),
+        });
         handle.connected.store(true, Ordering::Relaxed);
         handle.peer_online.store(true, Ordering::Relaxed);
         let server = IpcServer::bind(&app.store.paths).await.unwrap();
@@ -861,10 +864,11 @@ fn app_commands_use_real_ipc_and_persist_pause_config_and_status() {
                 write_response(&mut stream, &response).await.unwrap();
             }
         });
-        assert_eq!(app.push(None, &[], false).await.unwrap(), "text 18 bytes");
+        // The fixture has no room. A local cache write cannot make this a successful push.
+        assert!(app.push(None, &[], false).await.is_err());
         let pulled = app.pull(false, false, None).await.unwrap();
         assert_eq!(pulled.kind, "text");
-        assert_eq!(pulled.text.as_deref(), Some("message from stdin"));
+        assert_eq!(pulled.text.as_deref(), Some("prior inbound"));
         assert_eq!(app.status().await.unwrap()["connected"], true);
         app.pause().await.unwrap();
         assert!(app.store.load_state().unwrap().paused);
@@ -885,6 +889,7 @@ fn ipc_failure_empty_and_binary_responses_preserve_command_error_and_fallback_co
         for case in [
             "push-error",
             "push-default",
+            "push-legacy",
             "push-invalid",
             "pull-invalid",
             "status-invalid",
@@ -933,8 +938,10 @@ fn ipc_failure_empty_and_binary_responses_preserve_command_error_and_fallback_co
             write_response(
                 &mut stream,
                 &IpcResponse {
-                    ok: !mode.starts_with("push"),
-                    error: if mode == "push-error" {
+                    ok: !mode.starts_with("push") || mode == "push-legacy",
+                    error: if mode == "push-legacy" {
+                        Some("queued locally; live push uses clipboard watch".into())
+                    } else if mode == "push-error" {
                         Some("daemon rejected payload".into())
                     } else {
                         None
@@ -969,6 +976,13 @@ fn ipc_failure_empty_and_binary_responses_preserve_command_error_and_fallback_co
                 .unwrap_err()
                 .to_string()
                 .contains("push failed")),
+            "push-legacy" => assert!(peer
+                .app
+                .push(None, &[], false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("restart")),
             "push-invalid" => assert!(matches!(
                 peer.app.push(None, &[], false).await,
                 Err(CoreError::Daemon(_))
@@ -1576,9 +1590,10 @@ async fn hello_wait_rejects_relay_errors_and_disconnects_and_skips_unrelated_fra
 }
 
 #[tokio::test]
-async fn silent_relay_connections_reach_hello_and_pull_deadlines_without_leaving_tasks_running() {
+async fn silent_relay_connections_reach_hello_push_and_pull_deadlines_without_leaving_tasks_running(
+) {
     use crate::test_relay::{receive, send, Server};
-    for mode in ["hello", "pull"] {
+    for mode in ["hello", "push", "pull"] {
         let room = RoomId::new();
         let room_id = room.clone();
         let (ready, connected) = tokio::sync::oneshot::channel();
@@ -1587,12 +1602,18 @@ async fn silent_relay_connections_reach_hello_and_pull_deadlines_without_leaving
             axum::Router::new(),
             Duration::from_secs(180),
             move |mut socket| async move {
-                if mode == "pull" {
+                if mode != "hello" {
                     assert!(matches!(
                         receive(&mut socket).await,
                         ControlMessage::Hello { .. }
                     ));
                     send(&mut socket, hello(&room)).await;
+                    if mode == "push" {
+                        assert!(matches!(
+                            receive(&mut socket).await,
+                            ControlMessage::TextEnvelope { .. }
+                        ));
+                    }
                 }
                 let _ = ready.send(());
                 let _ = release.await;
@@ -1605,6 +1626,17 @@ async fn silent_relay_connections_reach_hello_and_pull_deadlines_without_leaving
                 .await
                 .unwrap();
             tokio::spawn(async move { wait_hello_ok(&mut connection).await })
+        } else if mode == "push" {
+            let store = peer.app.store.clone();
+            tokio::spawn(async move {
+                oneshot_push(
+                    &store,
+                    ClipboardItem::Text {
+                        text: "no acknowledgement".into(),
+                    },
+                )
+                .await
+            })
         } else {
             let store = peer.app.store.clone();
             tokio::spawn(async move { oneshot_pull(&store, false, true, None).await.map(|_| ()) })
@@ -2720,5 +2752,36 @@ fn failed_clipboard_writes_do_not_emit_success_notifications_and_remain_availabl
             Some("received but not pasted")
         );
         notifier.received("text", "fixture", "capture positive control");
+    });
+}
+
+#[test]
+fn ipc_text_push_reaches_the_peer_and_preserves_the_last_received_item() {
+    const NAME: &str = "engine::behavior_tests::ipc_text_push_reaches_the_peer_and_preserves_the_last_received_item";
+    if !in_worker(NAME) {
+        worker(NAME, b"message from stdin", &[]);
+        return;
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let pair = Pair::new().await;
+        let a = Session::start(&pair.a).await;
+        let b = Session::start(&pair.b).await;
+        b.clipboard.set(ClipboardItem::Text { text: "incoming".into() });
+        a.text("incoming").await;
+        let server = IpcServer::bind(&pair.a.app.store.paths).await.unwrap();
+        let serve = async {
+            let mut stream = server.accept().await.unwrap();
+            let req = read_request(&mut stream).await.unwrap().unwrap();
+            assert!(matches!(req, IpcRequest::PushText { .. }));
+            let response = handle_ipc(&pair.a.app.store, &a.handle, req).await;
+            write_response(&mut stream, &response).await.unwrap();
+        };
+        let ((), pushed) = tokio::join!(serve, pair.a.app.push(None, &[], false));
+        assert_eq!(pushed.unwrap(), "text 18 bytes");
+        b.text("message from stdin").await;
+        assert!(matches!(&*a.handle.last_item.lock(), Some(ClipboardItem::Text { text }) if text == "incoming"));
+        assert_eq!(a.clipboard.signature().await.unwrap(), "1");
+        b.stop().await;
+        a.stop().await;
     });
 }

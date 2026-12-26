@@ -200,10 +200,12 @@ async fn handle_ipc(store: &LocalStore, handle: &SyncHandle, req: IpcRequest) ->
             }
         }
         IpcRequest::PushText { text } => {
-            *handle.last_item.lock() = Some(ClipboardItem::Text { text });
+            // A manual push uses its own member connection, just like a file push.
+            // Leave the receive cache and the system clipboard untouched.
+            let result = oneshot_push(store, ClipboardItem::Text { text }).await;
             IpcResponse {
-                ok: true,
-                error: Some("queued locally; live push uses clipboard watch".into()),
+                ok: result.is_ok(),
+                error: result.err().map(|err| err.to_string()),
                 status: None,
                 pull: None,
             }
@@ -467,7 +469,7 @@ async fn send_item(
     stamp: EnvelopeStamp,
     ttl_secs: u64,
     item: &ClipboardItem,
-) -> Result<(), CoreError> {
+) -> Result<(MessageId, TransferId), CoreError> {
     let transfer_id = TransferId::new();
     let message_id = MessageId::new();
     let now = Timestamp::now();
@@ -475,7 +477,7 @@ async fn send_item(
     let ttl = TimeDuration::seconds(clipsync_protocol::clamp_ttl(ttl_secs) as i64);
     let routing = RoutingHeader {
         version: stamp.version,
-        message_id,
+        message_id: message_id.clone(),
         transfer_id: transfer_id.clone(),
         room_id: room.room_id.clone(),
         sender_device_id: identity.device_id.clone(),
@@ -544,7 +546,7 @@ async fn send_item(
             send_binary(conn, epoch_key, routing, manifest, &payload).await?;
         }
     }
-    Ok(())
+    Ok((message_id, transfer_id))
 }
 
 async fn send_binary(
@@ -814,6 +816,7 @@ async fn apply_remote(
 }
 
 pub async fn oneshot_push(store: &LocalStore, item: ClipboardItem) -> Result<(), CoreError> {
+    item.validate()?;
     let cfg = store.load_config()?;
     let identity = store.secrets.load_identity()?;
     let room = store.current_room()?;
@@ -838,7 +841,7 @@ pub async fn oneshot_push(store: &LocalStore, item: ClipboardItem) -> Result<(),
         &identity.device_id,
         EnvelopePolicy::from_config(&cfg.sync),
     )?;
-    send_item(
+    let (message_id, transfer_id) = send_item(
         &conn,
         &identity,
         &room,
@@ -848,9 +851,61 @@ pub async fn oneshot_push(store: &LocalStore, item: ClipboardItem) -> Result<(),
         &item,
     )
     .await?;
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    let result = if matches!(item, ClipboardItem::Text { .. }) {
+        wait_text_ack(&mut conn, &message_id, &transfer_id).await
+    } else {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        Ok(())
+    };
     conn.close().await;
-    Ok(())
+    result
+}
+
+/// A positive relay acknowledgement confirms submission, not a clipboard write.
+async fn wait_text_ack(
+    conn: &mut RelayConnection,
+    expected_message: &MessageId,
+    expected_transfer: &TransferId,
+) -> Result<(), CoreError> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(frame) = conn.incoming.recv().await {
+            match frame {
+                Incoming::Control(ControlMessage::Ack {
+                    message_id,
+                    transfer_id,
+                    status,
+                    ..
+                }) if &message_id == expected_message
+                    && transfer_id
+                        .as_ref()
+                        .is_none_or(|id| id == expected_transfer) =>
+                {
+                    return match status {
+                        AckStatus::Accepted | AckStatus::Delivered => Ok(()),
+                        AckStatus::PeerOffline => Err(CoreError::Message(
+                            "no peer online and the relay did not queue the text".into(),
+                        )),
+                        _ => Err(CoreError::Message(format!("text push failed: {status:?}"))),
+                    };
+                }
+                Incoming::Control(ControlMessage::Error { code, message }) => {
+                    return Err(relay_error(&code, &message));
+                }
+                _ => {}
+            }
+        }
+        Err(CoreError::Message(
+            "relay closed before acknowledging text".into(),
+        ))
+    })
+    .await
+    .map_err(|_| CoreError::Timeout)?
+}
+
+fn relay_error(code: &str, message: &str) -> CoreError {
+    let code = crate::pairing::relay_text(code);
+    let message = crate::pairing::relay_text(message);
+    CoreError::Message(format!("relay {code}: {message}"))
 }
 
 async fn wait_hello_ok(conn: &mut RelayConnection) -> Result<(), CoreError> {
@@ -867,11 +922,7 @@ async fn wait_hello_ok_msg(conn: &mut RelayConnection) -> Result<ControlMessage,
                 match msg {
                     Some(Incoming::Control(m @ ControlMessage::HelloOk { .. })) => return Ok(m),
                     Some(Incoming::Control(ControlMessage::Error { code, message })) => {
-                        let (code, message) = (
-                            crate::pairing::relay_text(&code),
-                            crate::pairing::relay_text(&message),
-                        );
-                        return Err(CoreError::Message(format!("relay {code}: {message}")));
+                        return Err(relay_error(&code, &message));
                     }
                     Some(_) => continue,
                     None => return Err(CoreError::Message("relay closed before hello".into())),

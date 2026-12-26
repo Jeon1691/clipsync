@@ -227,6 +227,13 @@ impl App {
                         resp.error.unwrap_or_else(|| "push failed".into()),
                     ));
                 }
+                // Older daemons replied ok with an error explaining that they
+                // only cached the text. Never claim success or resend blindly.
+                if resp.error.is_some() {
+                    return Err(CoreError::Message(
+                        "daemon did not confirm text submission; restart it with clipsync daemon restart".into(),
+                    ));
+                }
                 return Ok(item.summary());
             }
         }
