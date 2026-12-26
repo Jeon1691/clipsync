@@ -47,10 +47,11 @@ pub enum Commands {
         #[arg(long)]
         output: Option<PathBuf>,
     },
-    /// Foreground bidirectional sync
+    /// Run clipboard sync in the foreground
     Watch {
-        #[arg(long, default_value = "both")]
-        direction: String,
+        /// Override sync.direction for this run (both, send-only, receive-only)
+        #[arg(long)]
+        direction: Option<clipsync_protocol::SyncDirection>,
     },
     #[command(subcommand)]
     Sync(SyncCmd),
@@ -76,7 +77,7 @@ pub enum RoomCmd {
     /// Create a pairing room and print a 6-digit join code (waits in the background;
     /// confirm the verification code with `clipsync room confirm`)
     Create {
-        /// How long the code stays valid (e.g. 2m)
+        /// Room default TTL (e.g. 2m). Pairing codes always expire after 120 seconds
         #[arg(long)]
         ttl: Option<String>,
         /// Do not start the sync daemon after pairing
@@ -165,4 +166,37 @@ pub enum DaemonCmd {
 pub enum ConfigCmd {
     Get { key: Option<String> },
     Set { key: String, value: String },
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_keeps_the_saved_direction_unless_overridden() {
+        use clipsync_protocol::SyncDirection;
+        for (value, expected) in [
+            (None, None),
+            (Some("both"), Some(SyncDirection::Both)),
+            (Some("send-only"), Some(SyncDirection::SendOnly)),
+            (Some("receive_only"), Some(SyncDirection::ReceiveOnly)),
+        ] {
+            let mut args = vec!["clipsync", "watch"];
+            if let Some(value) = value {
+                args.extend(["--direction", value]);
+            }
+            let Commands::Watch { direction } = Cli::try_parse_from(args).unwrap().command else {
+                unreachable!()
+            };
+            assert_eq!(direction, expected);
+        }
+    }
+
+    #[test]
+    fn watch_rejects_unknown_directions_before_starting_sync() {
+        let error =
+            Cli::try_parse_from(["clipsync", "watch", "--direction", "recieve-only"]).unwrap_err();
+        assert_eq!(error.exit_code(), 2);
+    }
 }

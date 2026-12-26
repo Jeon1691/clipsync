@@ -137,9 +137,8 @@ envelope is accepted. It also forgets which peers accept v2, so the device
 sends v1 again until the next handshake; a peer that already locked this
 device to v2 drops those envelopes as a downgrade meanwhile.
 
-The daemon and one-shot processes use the same file: `push` of an image or
-files, `push` of text when the daemon is not reachable, and `pull` when the
-daemon is not reachable or has nothing to return. Every change is a
+Automatic sync and every manual `push` share this file. A manual `pull` also
+uses it when the daemon is unreachable or has nothing to return. Every change is a
 load-modify-save under an exclusive advisory lock on `replay-state.lock` in the
 same directory (`flock` on Unix including Android, `LockFileEx` on Windows;
 created `0600`). One process therefore cannot overwrite another's update;

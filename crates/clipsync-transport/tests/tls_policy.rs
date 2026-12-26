@@ -132,13 +132,18 @@ async fn exercise_private_trust(websocket: bool) {
         ("reject", "127.0.0.1", "trusted.pem"),
         ("reject", "localhost", "unrelated.pem"),
     ] {
-        let output = Command::new(std::env::current_exe().unwrap())
+        let mut client = Command::new(std::env::current_exe().unwrap());
+        client
             .args(["--exact", "tls_client_child", "--nocapture"])
             .env(CHILD_MODE, mode)
             .env(CHILD_URL, format!("{scheme}://{host}:{port}/healthz"))
             .env(CA_FILE_ENV, roots.path().join(root))
-            .output()
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(15), client.output())
             .await
+            .unwrap_or_else(|_| {
+                panic!("{scheme} mode={mode} host={host} root={root}: client timed out")
+            })
             .unwrap();
         assert!(
             output.status.success(),
@@ -150,12 +155,12 @@ async fn exercise_private_trust(websocket: bool) {
     server.abort();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn private_ca_https_trust_preserves_hostname_and_issuer_checks() {
     exercise_private_trust(false).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn private_ca_wss_trust_preserves_hostname_and_issuer_checks() {
     exercise_private_trust(true).await;
 }
