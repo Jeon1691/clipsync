@@ -70,8 +70,9 @@ output is empty; errors follow the convention above.
 
 `room create --ttl` parses a duration such as `2m` and sends its whole-second
 value as the room's default TTL, clamped to 10–300 seconds (default 60). It does
-**not** extend the pairing code lifetime, which is fixed at 120 seconds. Current
-outgoing messages still use a fixed 60-second TTL. Successful create/join starts
+**not** extend the pairing code lifetime, which is fixed at 120 seconds. Each
+sender sets outgoing message expiry using its own `sync.ttl_secs`.
+Successful create/join starts
 the login daemon unless `--no-auto-sync` or `CLIPSYNC_NO_DAEMON=1` is set.
 Compatibility flags `room create -b`/`--background`/`--detach` select the existing
 default background behavior and conflict with `--foreground`. The hidden
@@ -122,7 +123,7 @@ define room/peer output.
 | `notify.preview` | Same boolean syntax; default false. |
 | `pairing.require_commitment` | Same boolean syntax; default false. When true, refuse to pair without the [commitment round](security.md#commitment-round) instead of falling back to reduced protection. Against a malicious relay it counts on the device that runs `room create`. |
 | `sync.direction` | `both`, `send-only`/`send_only`, `receive-only`/`receive_only`; default `both`. Also accepts the single-key `get` spellings `sendonly`/`receiveonly`. Full JSON uses underscores. |
-| `sync.ttl_secs` | Unsigned seconds, clamped to 10–300; default 60. Current sending code uses 60 regardless of this setting. |
+| `sync.ttl_secs` | Lifetime in seconds for outgoing text and binary manifests, clamped to 10–300 (default 60). The relay stores offline text for at most 60 seconds even with a longer TTL. |
 | `sync.legacy_envelopes` | Same boolean syntax; default false. By default the envelope version is negotiated per peer (v1 until the peer proves it opens v2). True makes this device always send legacy v1 envelopes; receiving is unaffected. See [transition from v1](protocol.md#transition-from-v1). |
 | `sync.strict_envelopes` | Same boolean syntax; default false. True makes this device always send v2 and reject every v1 envelope, so devices that are not updated stop syncing with it. Overrides `sync.legacy_envelopes`. |
 

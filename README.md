@@ -259,7 +259,7 @@ clipsync room create
 - 6-digit verification code compared on both devices before anything is stored; it catches a guessed code or a relay in the middle. A commitment round keeps a relay from searching offline for matching codes when both devices show `protection: full`; without it (an older device or relay) the screen says `protection: REDUCED`, and `pairing.require_commitment` refuses such pairings (see docs/security.md)
 - AES-256-GCM payloads, HKDF-SHA-256, X25519 device identity
 - Noise `KK` handshake on reconnect
-- Text latest-one in-memory queue, 60s TTL; images/files are online-only 256 KiB chunks
+- The relay queues only the latest offline text for up to 60 seconds. Images and files use online-only 256 KiB chunks. Set outgoing message lifetime with `clipsync config set sync.ttl_secs 30` (10–300 seconds, default 60).
 - Pairing code TTL 120s, 3 attempts, single joiner
 - Identity in a 0600 file, plus macOS Keychain / Windows Credential Manager when available
 - Clients refuse plaintext `http://`/`ws://` relays except on loopback (`127.0.0.0/8`, `::1`, `localhost`) unless `CLIPSYNC_ALLOW_INSECURE_RELAY=1`; URLs without a scheme are rejected

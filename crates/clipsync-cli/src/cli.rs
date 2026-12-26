@@ -77,7 +77,7 @@ pub enum RoomCmd {
     /// Create a pairing room and print a 6-digit join code (waits in the background;
     /// confirm the verification code with `clipsync room confirm`)
     Create {
-        /// How long the code stays valid (e.g. 2m)
+        /// Room default TTL (e.g. 2m). Pairing codes always expire after 120 seconds
         #[arg(long)]
         ttl: Option<String>,
         /// Do not start the sync daemon after pairing

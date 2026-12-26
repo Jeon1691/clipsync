@@ -344,7 +344,7 @@ async fn run_session(
                                 return Err(e);
                             }
                         };
-                        if let Err(e) = send_item(&conn, &identity, &room, &epoch_key, stamp, &item).await {
+                        if let Err(e) = send_item(&conn, &identity, &room, &epoch_key, stamp, cfg.sync.ttl_secs, &item).await {
                             warn!(error = %e, "send failed; reconnecting");
                             return Err(e);
                         }
@@ -465,12 +465,14 @@ async fn send_item(
     room: &RoomRecord,
     epoch_key: &[u8; 32],
     stamp: EnvelopeStamp,
+    ttl_secs: u64,
     item: &ClipboardItem,
 ) -> Result<(), CoreError> {
     let transfer_id = TransferId::new();
     let message_id = MessageId::new();
     let now = Timestamp::now();
-    let ttl = TimeDuration::seconds(clipsync_protocol::DEFAULT_TTL_SECS as i64);
+    // A manually edited config may bypass the bounds applied by config set.
+    let ttl = TimeDuration::seconds(clipsync_protocol::clamp_ttl(ttl_secs) as i64);
     let routing = RoutingHeader {
         version: stamp.version,
         message_id,
@@ -836,7 +838,16 @@ pub async fn oneshot_push(store: &LocalStore, item: ClipboardItem) -> Result<(),
         &identity.device_id,
         EnvelopePolicy::from_config(&cfg.sync),
     )?;
-    send_item(&conn, &identity, &room, &epoch_key, stamp, &item).await?;
+    send_item(
+        &conn,
+        &identity,
+        &room,
+        &epoch_key,
+        stamp,
+        cfg.sync.ttl_secs,
+        &item,
+    )
+    .await?;
     tokio::time::sleep(Duration::from_millis(250)).await;
     conn.close().await;
     Ok(())

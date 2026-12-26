@@ -371,3 +371,62 @@ async fn send_only_and_disabled_sessions_ignore_queued_live_and_file_content() {
         );
     }
 }
+
+async fn next_item_header(connection: &mut RelayConnection) -> RoutingHeader {
+    loop {
+        match next_control(connection).await {
+            ControlMessage::TextEnvelope { routing, .. }
+            | ControlMessage::Manifest { routing, .. } => return routing,
+            ControlMessage::PeerJoined { .. }
+            | ControlMessage::PeerLeft { .. }
+            | ControlMessage::NoiseHandshake { .. } => {}
+            other => panic!("unexpected relay message: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn manual_text_push_uses_the_configured_ttl_with_protocol_bounds() {
+    let pair = Pair::new().await;
+    let mut receiver = pair.member(&pair.b).await;
+    for (configured, expected) in [(27, 27), (0, 10), (9999, 300)] {
+        pair.a.configure(|cfg| cfg.sync.ttl_secs = configured);
+        oneshot_push(
+            &pair.a.app.store,
+            ClipboardItem::Text {
+                text: "ttl test".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let header = next_item_header(&mut receiver).await;
+        assert_eq!(header.item_kind, ItemKind::Text);
+        assert_eq!(
+            header.expires_at - header.sent_at,
+            TimeDuration::seconds(expected)
+        );
+    }
+    receiver.close().await;
+}
+
+#[tokio::test]
+async fn automatic_transfers_use_the_configured_ttl_for_manifests() {
+    let pair = Pair::new().await;
+    let mut receiver = pair.member(&pair.b).await;
+    pair.a.configure(|cfg| cfg.sync.ttl_secs = 117);
+    let sender = Session::start(&pair.a).await;
+    sender.clipboard.set(ClipboardItem::Image {
+        mime: ImageMime::Png,
+        bytes: PNG.to_vec(),
+        width: Some(1),
+        height: Some(1),
+    });
+    let header = next_item_header(&mut receiver).await;
+    assert_eq!(header.item_kind, ItemKind::Image);
+    assert_eq!(
+        header.expires_at - header.sent_at,
+        TimeDuration::seconds(117)
+    );
+    sender.stop().await;
+    receiver.close().await;
+}

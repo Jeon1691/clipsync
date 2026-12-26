@@ -714,6 +714,7 @@ async fn authenticated_but_invalid_text_is_ignored_and_the_next_message_still_ar
             version: ENVELOPE_VERSION_AUTHENTICATED,
             seq: 2,
         },
+        clipsync_protocol::DEFAULT_TTL_SECS,
         &ClipboardItem::Text {
             text: "valid after rejection".into(),
         },
@@ -2409,6 +2410,7 @@ async fn closed_relay_senders_report_failure_for_text_images_and_file_transfers(
                     version: ENVELOPE_VERSION_AUTHENTICATED,
                     seq: 1
                 },
+                clipsync_protocol::DEFAULT_TTL_SECS,
                 &item
             )
             .await,
