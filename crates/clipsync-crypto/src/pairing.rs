@@ -397,8 +397,9 @@ mod tests {
     fn hybrid_key_confirmation_binds_the_kem_exchange_and_rejects_mixed_modes() {
         for mode in ["honest", "changed ciphertext", "missing response"] {
             let sid = PairingSessionId::new();
-            let a = start_pairing_a("012345", sid.clone(), "a".into(), "b".into()).unwrap();
-            let b = start_pairing_b("012345", sid, "a".into(), "b".into()).unwrap();
+            let code = random_code();
+            let a = start_pairing_a(&code, sid.clone(), "a".into(), "b".into()).unwrap();
+            let b = start_pairing_b(&code, sid, "a".into(), "b".into()).unwrap();
             let message = a.outbound.clone();
             let (offer, public) = crate::KemOffer::generate();
             let (mut ciphertext, creator) = crate::answer_kem(&public).unwrap();
