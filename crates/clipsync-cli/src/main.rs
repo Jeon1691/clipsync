@@ -192,23 +192,30 @@ async fn run(cli: Cli) -> Result<(), CoreError> {
             }
             Ok(())
         }
-        Commands::Logs { follow } => {
-            let store = LocalStore::open()?;
-            let path = store.paths.log_file();
-            if follow {
-                tokio::process::Command::new("tail")
-                    .args(["-n", "100", "-f"])
-                    .arg(&path)
-                    .status()
-                    .await?;
-            } else if path.exists() {
-                print!("{}", tokio::fs::read_to_string(path).await?);
-            } else {
-                emit_err(cli.json, "no logs yet");
-            }
-            Ok(())
-        }
+        Commands::Logs { follow } => show_logs(follow, cli.json).await,
     }
+}
+
+async fn show_logs(follow: bool, json: bool) -> Result<(), CoreError> {
+    let store = LocalStore::open()?;
+    let path = store.paths.log_file();
+    if follow {
+        let status = tokio::process::Command::new("tail")
+            .args(["-n", "100", "-f"])
+            .arg(&path)
+            .status()
+            .await?;
+        if !status.success() {
+            return Err(CoreError::Message(format!(
+                "tail exited unsuccessfully: {status}"
+            )));
+        }
+    } else if path.exists() {
+        print!("{}", tokio::fs::read_to_string(path).await?);
+    } else {
+        emit_err(json, "no logs yet");
+    }
+    Ok(())
 }
 
 async fn run_room(

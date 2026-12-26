@@ -120,9 +120,43 @@ fn logs_report_absence_then_preserve_saved_text() {
     assert_eq!(output.stdout, b"saved log\nsecond line\n");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg(unix)]
+#[test]
+fn logs_follow_reports_tail_failure_and_preserves_its_output() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    for json in [false, true] {
+        for (tail_status, expected_code) in [(0, 0), (23, 1)] {
+            let mut command = command(root.path(), json, &["logs", "--follow"]);
+            let tail = root.path().join("tools/tail");
+            std::fs::write(
+                &tail,
+                format!("#!/bin/sh\nprintf 'last log line\\n'\nexit {tail_status}\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(tail, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let output = command.output().unwrap();
+            assert_eq!(output.stdout, b"last log line\n");
+            assert_eq!(output.status.code(), Some(expected_code));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if tail_status == 0 {
+                assert!(stderr.is_empty(), "{stderr}");
+            } else {
+                assert!(stderr.contains("tail") && stderr.contains("23"), "{stderr}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn cli_push_and_pull_preserve_daemon_payloads_in_json_and_human_output() {
+    use std::{process::Stdio, time::Duration};
+    use tokio::{io::AsyncWriteExt, time::timeout};
+
     const CHILD: &str = "CLIPSYNC_TEST_CLI_IPC";
+    const CLI_DEADLINE: Duration = Duration::from_secs(10);
     if std::env::var_os(CHILD).is_none() {
         let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
         command
@@ -134,7 +168,7 @@ async fn cli_push_and_pull_preserve_daemon_payloads_in_json_and_human_output() {
             .env(CHILD, "1")
             .env_remove(clipsync_daemon::LISTEN_ENV)
             .kill_on_drop(true);
-        let output = tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
+        let output = timeout(Duration::from_secs(20), command.output())
             .await
             .expect("isolated IPC exchange exceeded its deadline")
             .unwrap();
@@ -195,8 +229,6 @@ async fn cli_push_and_pull_preserve_daemon_payloads_in_json_and_human_output() {
         }
     });
     for json in [false, true] {
-        use std::process::Stdio;
-        use tokio::io::AsyncWriteExt;
         let mut push = tokio::process::Command::new(env!("CARGO_BIN_EXE_clipsync"));
         if json {
             push.arg("--json");
@@ -209,15 +241,17 @@ async fn cli_push_and_pull_preserve_daemon_payloads_in_json_and_human_output() {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .unwrap();
-        push.stdin
-            .take()
-            .unwrap()
-            .write_all(b"stdin payload")
-            .await
-            .unwrap();
-        let output = push.wait_with_output().await.unwrap();
+        let output = timeout(CLI_DEADLINE, async move {
+            let mut stdin = push.stdin.take().unwrap();
+            stdin.write_all(b"stdin payload").await.unwrap();
+            drop(stdin);
+            push.wait_with_output().await.unwrap()
+        })
+        .await
+        .expect("CLI push exceeded its deadline");
         assert!(
             output.status.success(),
             "{}",
@@ -230,9 +264,10 @@ async fn cli_push_and_pull_preserve_daemon_payloads_in_json_and_human_output() {
             );
         }
         for expected in ["received text\n", "received text\n", "received item\n"] {
-            let root_path = root.path().to_owned();
-            let output = tokio::task::spawn_blocking(move || cli(&root_path, json, &["pull"]))
+            let mut pull = tokio::process::Command::from(command(root.path(), json, &["pull"]));
+            let output = timeout(CLI_DEADLINE, pull.kill_on_drop(true).output())
                 .await
+                .expect("CLI pull exceeded its deadline")
                 .unwrap();
             assert!(
                 output.status.success(),

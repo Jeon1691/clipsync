@@ -66,7 +66,7 @@ output is empty; errors follow the convention above.
 | `config get [KEY]` | Pretty-print the full configuration or a single-key object. Unknown keys return `null`. | Configuration below, or `{KEY: string\|null}`. |
 | `config set KEY VALUE` | Save a supported setting. Values are command-line strings; see the key table below. | `{ok: true, key: string, value: string}`; `value` echoes the argument, not a normalized stored value. |
 | `doctor` | Pretty-print local identity, adapters, paths, TLS, login service, and relay-health diagnostics. | Doctor object below. A failed health check is represented inside the result. |
-| `logs [--follow]` | Print the log file; `--follow` invokes `tail -n 100 -f` and requires `tail` on PATH. | Still raw log contents. If no log exists without `--follow`, emits `{ok: false, error: {message: "no logs yet"}}` and exits `0`. |
+| `logs [--follow]` | Print the log file. `--follow` invokes `tail -n 100 -f` on PATH and reports a failed `tail` exit as a command error. | Still raw log contents. If no log exists without `--follow`, emits `{ok: false, error: {message: "no logs yet"}}` and exits `0`. |
 
 `room create --ttl` parses a duration such as `2m` and sends its whole-second
 value as the room's default TTL, clamped to 10–300 seconds (default 60). It does
