@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use rustls::{ClientConfig, RootCertStore};
 use rustls_platform_verifier::BuilderVerifierExt;
+#[cfg(not(target_os = "android"))]
 use tracing::info;
 
 use crate::TransportError;
@@ -44,19 +45,26 @@ fn build() -> Result<ClientConfig, TransportError> {
             .map_err(|e| TransportError::Protocol(format!("tls platform verifier: {e}")))?
             .with_no_client_auth());
     }
-    info!(
-        count = extra.len(),
-        "loaded extra TLS roots from {CA_FILE_ENV}"
-    );
-    // The verifier checks signatures with the same provider the connection
-    // negotiates with, as `with_platform_verifier` does.
-    let provider = Arc::clone(builder.crypto_provider());
-    let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(extra, provider)
-        .map_err(|e| TransportError::Protocol(format!("tls extra roots: {e}")))?;
-    Ok(builder
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth())
+    #[cfg(target_os = "android")]
+    return Err(TransportError::Protocol(format!(
+        "{CA_FILE_ENV} is not supported on Android; use Android platform trust"
+    )));
+    #[cfg(not(target_os = "android"))]
+    {
+        info!(
+            count = extra.len(),
+            "loaded extra TLS roots from {CA_FILE_ENV}"
+        );
+        // The verifier checks signatures with the same provider the connection
+        // negotiates with, as `with_platform_verifier` does.
+        let provider = Arc::clone(builder.crypto_provider());
+        let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(extra, provider)
+            .map_err(|e| TransportError::Protocol(format!("tls extra roots: {e}")))?;
+        Ok(builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth())
+    }
 }
 
 /// Load the extra CA certificates specified by `CLIPSYNC_CA_FILE`.

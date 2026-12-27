@@ -39,5 +39,9 @@ axum.workspace = true
 clipsync-relay = { path = "../clipsync-relay" }
 tracing-subscriber.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.22", default-features = false }
+rustls-platform-verifier.workspace = true
+
 [lints]
 workspace = true
